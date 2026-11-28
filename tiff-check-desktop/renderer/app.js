@@ -20,6 +20,7 @@ const state = {
   mirrored: false,
   rotation: 0, // 0 | 90 | 180 | 270 - baked into the composite canvas itself, see rotateCanvas()
   rulerMode: false,
+  rulerUnit: "mm", // "mm" | "in" - for the persistent ruler bars (separate from the drag-to-measure Ruler tool)
   operatorName: "",
   vegLogoChecked: false,
   densityMode: false,
@@ -1104,6 +1105,7 @@ function applyTransform() {
   // interpolation - "100%" here means exactly 1 screen px per real file px
   const realPixelZoom = state.scale / state.cropScale;
   canvas.classList.toggle("pixelated", realPixelZoom > 1.2);
+  drawRulerBars();
 }
 
 $("btnFastPreview").addEventListener("click", () => {
@@ -1176,7 +1178,7 @@ window.addEventListener("mouseup", () => {
   rulerDragging = false;
   panning = false; $("mainCanvas").classList.remove("grabbing");
 });
-window.addEventListener("resize", () => { if (state.scale != null) return; applyTransform(); });
+window.addEventListener("resize", () => { if (state.scale == null) { applyTransform(); } else { drawRulerBars(); } });
 
 // Eyedropper/density tool: ink coverage (%) of each plate at a file pixel,
 // read straight from that plate's own decoded grayscale data (not from the
@@ -1327,6 +1329,109 @@ function screenToFilePixels(clientX, clientY) {
     dpi: ref ? ref.dpi : null
   };
 }
+
+/* ---- persistent ruler bars (top/left, like Illustrator/Photoshop/Mangoprint) ----
+   These are read-only position rulers, always on - separate from the
+   click-drag Ruler *tool* above, which measures a distance on demand.
+   Reuses screenToFilePixels (already correct under rotation/mirror/crop)
+   rather than re-deriving the pan/zoom/rotation math a second time, by
+   sampling it once per screen pixel along each bar - simple and safe,
+   and cheap enough to redo on every pan/zoom (it only runs on view
+   changes, not on every mouse move). */
+const RULER_TOP_HEIGHT = 20; // must match .ruler-bar-top's CSS height
+const RULER_LEFT_WIDTH = 28; // must match .ruler-bar-left's CSS width
+function niceRulerStep(approxStep) {
+  if (!(approxStep > 0)) return 1;
+  const pow10 = Math.pow(10, Math.floor(Math.log10(approxStep)));
+  const frac = approxStep / pow10;
+  const niceFrac = frac < 1.5 ? 1 : frac < 3.5 ? 2 : frac < 7.5 ? 5 : 10;
+  return niceFrac * pow10;
+}
+function drawRulerBars() {
+  const topCnv = $("rulerTopCanvas"), leftCnv = $("rulerLeftCanvas");
+  if (!topCnv || !leftCnv) return;
+  const stageRect = stage.getBoundingClientRect();
+  const w = Math.max(1, Math.round(stageRect.width)), h = Math.max(1, Math.round(stageRect.height));
+  // set the CSS box size explicitly in px (not left to stretch/aspect-ratio
+  // fitting) as well as the bitmap resolution - a canvas with an extreme
+  // intrinsic aspect ratio (a 1000+ x 20 strip) can otherwise get fit to its
+  // grid area using that ratio instead of filling it, leaving a gap
+  if (topCnv.width !== w) topCnv.width = w;
+  if (topCnv.height !== RULER_TOP_HEIGHT) topCnv.height = RULER_TOP_HEIGHT;
+  topCnv.style.width = w + "px";
+  if (leftCnv.height !== h) leftCnv.height = h;
+  if (leftCnv.width !== RULER_LEFT_WIDTH) leftCnv.width = RULER_LEFT_WIDTH;
+  leftCnv.style.height = h + "px";
+  const tctx = topCnv.getContext("2d"), lctx = leftCnv.getContext("2d");
+  tctx.clearRect(0, 0, topCnv.width, topCnv.height);
+  lctx.clearRect(0, 0, leftCnv.width, leftCnv.height);
+  if (!state.plates.length) return;
+
+  const ref = state.plates[0];
+  const dpi = (ref && ref.dpi) || 96;
+  const toUnit = (filePx) => state.rulerUnit === "in" ? filePx / dpi : (filePx / dpi) * 25.4;
+
+  tctx.font = lctx.font = "9px ui-monospace, 'SF Mono', Consolas, monospace";
+  tctx.fillStyle = lctx.fillStyle = "#8a909b";
+  tctx.strokeStyle = lctx.strokeStyle = "#4a515c";
+  tctx.lineWidth = lctx.lineWidth = 1;
+
+  // which screen axis maps to which file axis can swap under 90/270
+  // rotation - drawRulerAxis figures that out itself per bar, so both calls
+  // just need a point on the OTHER axis to hold fixed while scanning this one
+  const midY = stageRect.top + stageRect.height / 2;
+  const centerX = stageRect.left + stageRect.width / 2;
+  drawRulerAxis(tctx, w, stageRect, midY, dpi, true);
+  drawRulerAxis(lctx, h, stageRect, centerX, dpi, false);
+}
+
+function drawRulerAxis(ctx, lengthPx, stageRect, otherFixed, dpi, horizontal) {
+  const toUnit = (filePx) => state.rulerUnit === "in" ? filePx / dpi : (filePx / dpi) * 25.4;
+  const sampleAt = (px) => horizontal
+    ? screenToFilePixels(stageRect.left + px, otherFixed)
+    : screenToFilePixels(otherFixed, stageRect.top + px);
+
+  const p0 = sampleAt(0), p1 = sampleAt(Math.max(2, lengthPx - 1));
+  const dx = Math.abs(p1.x - p0.x), dy = Math.abs(p1.y - p0.y);
+  const useX = dx >= dy; // which file axis this bar actually tracks (rotation can swap it)
+  const val = (p) => toUnit(useX ? p.x : p.y);
+
+  const v0 = val(p0), v1 = val(sampleAt(lengthPx - 1));
+  const unitsPerPx = Math.abs(v1 - v0) / Math.max(1, lengthPx - 1);
+  if (!(unitsPerPx > 0)) return;
+  const step = niceRulerStep(unitsPerPx * 55); // aim for a major tick roughly every ~55 screen px
+  if (!(step > 0)) return;
+
+  const minV = Math.min(v0, v1), maxV = Math.max(v0, v1);
+  const firstMark = Math.ceil(minV / step) * step;
+  const thickness = horizontal ? RULER_TOP_HEIGHT : RULER_LEFT_WIDTH;
+  for (let v = firstMark; v <= maxV; v += step) {
+    // binary-search the screen px whose value crosses v (monotonic along the bar)
+    let lo = 0, hi = lengthPx - 1;
+    const atLo = val(sampleAt(lo)), atHi = val(sampleAt(hi));
+    const rising = atHi >= atLo;
+    for (let iter = 0; iter < 24 && hi - lo > 1; iter++) {
+      const mid = (lo + hi) >> 1;
+      const vm = val(sampleAt(mid));
+      if ((vm >= v) === rising) hi = mid; else lo = mid;
+    }
+    const px = Math.round((lo + hi) / 2);
+    const label = Math.abs(v) < 0.05 ? "0" : (Math.round(v * 10) / 10).toString();
+    if (horizontal) {
+      ctx.beginPath(); ctx.moveTo(px + 0.5, thickness); ctx.lineTo(px + 0.5, thickness - 9); ctx.stroke();
+      ctx.fillText(label, px + 3, thickness - 10);
+    } else {
+      ctx.beginPath(); ctx.moveTo(thickness, px + 0.5); ctx.lineTo(thickness - 9, px + 0.5); ctx.stroke();
+      ctx.save(); ctx.translate(thickness - 11, px + 3); ctx.rotate(-Math.PI / 2); ctx.fillText(label, 0, 0); ctx.restore();
+    }
+  }
+}
+
+$("rulerUnitBtn").addEventListener("click", () => {
+  state.rulerUnit = state.rulerUnit === "mm" ? "in" : "mm";
+  $("rulerUnitBtn").textContent = state.rulerUnit;
+  drawRulerBars();
+});
 
 function rulerMouseDown(e) {
   const stageRect = stage.getBoundingClientRect();

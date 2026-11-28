@@ -222,8 +222,27 @@ input[type="text"], input[type="number"] {
 .layer-item:hover .solo-btn { opacity: 1; }
 .layer-item .solo-btn:hover { color: var(--accent); border-color: var(--accent); }
 
+.ruler-wrap {
+  flex: 1; display: grid; overflow: hidden; min-width: 0; min-height: 0;
+  grid-template-columns: 28px minmax(0, 1fr); grid-template-rows: 20px minmax(0, 1fr);
+}
+.ruler-corner {
+  grid-column: 1; grid-row: 1; background: var(--panel); border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border); color: var(--text-dim); font-size: 9px; font-weight: 700;
+  padding: 0; border-radius: 0; text-transform: uppercase;
+}
+.ruler-corner:hover { color: var(--gold); border-color: var(--border); background: var(--panel-2); }
+/* Explicit pixel sizes (not %) on both axes, kept in sync with the grid
+   tracks by JS in lockstep with their bitmap resolution - a canvas is a
+   replaced element, so a percentage size here can feed back into the grid's
+   own automatic track sizing (its intrinsic/bitmap size counts as content),
+   which otherwise snowballs the layout larger on every redraw. */
+.ruler-bar { display: block; background: #1a1c20; min-width: 0; min-height: 0; }
+.ruler-bar-top { grid-column: 2; grid-row: 1; height: 20px; border-bottom: 1px solid var(--border); }
+.ruler-bar-left { grid-column: 1; grid-row: 2; width: 28px; border-right: 1px solid var(--border); }
 .canvas-stage {
-  flex: 1; position: relative; overflow: hidden; background: #121316;
+  grid-column: 2; grid-row: 2; position: relative; overflow: hidden; background: #121316;
+  min-width: 0; min-height: 0;
 }
 /* the working page reads as a sheet sitting on a table, not artwork floating
    in a transparency checker - a plain backdrop + drop shadow under the

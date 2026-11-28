@@ -73,11 +73,16 @@
       <div class="panel-head">Separations <span class="panel-sub" id="layerPanelSub">drag to resequence</span></div>
       <div id="layerList"></div>
     </div>
-    <div class="canvas-stage" id="canvasStage">
-      <canvas id="mainCanvas"></canvas>
-      <svg id="rulerSvg"></svg>
-      <div id="densityMarker" class="density-marker"></div>
-      <div id="pixelReadout" class="pixel-readout"></div>
+    <div class="ruler-wrap" id="rulerWrap">
+      <button id="rulerUnitBtn" class="ruler-corner" title="Click to switch ruler units">mm</button>
+      <canvas id="rulerTopCanvas" class="ruler-bar ruler-bar-top"></canvas>
+      <canvas id="rulerLeftCanvas" class="ruler-bar ruler-bar-left"></canvas>
+      <div class="canvas-stage" id="canvasStage">
+        <canvas id="mainCanvas"></canvas>
+        <svg id="rulerSvg"></svg>
+        <div id="densityMarker" class="density-marker"></div>
+        <div id="pixelReadout" class="pixel-readout"></div>
+      </div>
     </div>
     <div class="checklist-panel">
       <div class="cl-section">
