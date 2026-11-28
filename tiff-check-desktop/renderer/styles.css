@@ -9,6 +9,7 @@
   --accent: #3d9bf2;
   --accent-dim: #2d6ba8;
   --warn: #e0a736;
+  --gold: #d4a94a;
   --danger: #e2574c;
   --ok: #4caf7d;
   --radius: 6px;
@@ -131,7 +132,7 @@ input[type="text"], input[type="number"] {
   width: 272px; backdrop-filter: blur(6px);
 }
 .popover h3 {
-  margin: 0 0 12px; padding-bottom: 10px; font-size: 11px; color: var(--text-dim);
+  margin: 0 0 12px; padding-bottom: 10px; font-size: 11px; color: var(--gold);
   text-transform: uppercase; letter-spacing: .09em; font-weight: 700; text-align: center;
   border-bottom: 1px solid rgba(255,255,255,.08);
 }
@@ -193,10 +194,11 @@ input[type="text"], input[type="number"] {
   overflow-y: auto; padding: 8px;
 }
 .panel-head {
-  font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em;
-  color: var(--text-dim); padding: 4px 4px 10px; display: flex; justify-content: space-between; align-items: baseline;
+  font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .07em;
+  color: var(--gold); padding: 4px 4px 10px; margin-bottom: 4px; display: flex; justify-content: space-between; align-items: baseline;
+  border-bottom: 1px solid rgba(255,255,255,.06);
 }
-.panel-head .panel-sub { font-weight: 400; text-transform: none; letter-spacing: 0; font-size: 10.5px; opacity: .8; }
+.panel-head .panel-sub { font-weight: 400; text-transform: none; letter-spacing: 0; font-size: 10.5px; opacity: .8; color: var(--text-dim); }
 .layer-item {
   display: flex; align-items: center; gap: 6px; padding: 6px; border-radius: var(--radius);
   background: var(--panel-2); margin-bottom: 5px; border: 1px solid transparent; cursor: grab;
@@ -221,9 +223,12 @@ input[type="text"], input[type="number"] {
 .layer-item .solo-btn:hover { color: var(--accent); border-color: var(--accent); }
 
 .canvas-stage {
-  flex: 1; position: relative; overflow: hidden; background:
-    repeating-conic-gradient(#272a2e 0% 25%, #202327 0% 50%) 0 0/20px 20px;
+  flex: 1; position: relative; overflow: hidden; background: #121316;
 }
+/* the working page reads as a sheet sitting on a table, not artwork floating
+   in a transparency checker - a plain backdrop + drop shadow under the
+   canvas itself, same convention as other prepress/page-layout tools */
+.canvas-stage canvas#mainCanvas { box-shadow: 0 6px 28px rgba(0,0,0,.55); }
 .canvas-stage canvas { position: absolute; cursor: grab; }
 .canvas-stage canvas.pixelated { image-rendering: pixelated; image-rendering: -moz-crisp-edges; image-rendering: crisp-edges; }
 .canvas-stage canvas.grabbing { cursor: grabbing; }
@@ -280,7 +285,7 @@ input[type="text"], input[type="number"] {
 }
 .quick-check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; }
 .quick-check input[type="checkbox"] { width: 15px; height: 15px; }
-.cl-label { display: block; font-size: 11px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; }
+.cl-label { display: block; font-size: 11px; color: var(--gold); font-weight: 700; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 6px; }
 .cl-row-head { display: flex; justify-content: space-between; align-items: baseline; }
 .cl-progress { font-size: 11px; color: var(--text-dim); }
 #operatorName, #clNewItem { width: 100%; }
