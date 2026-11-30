@@ -141,6 +141,9 @@
     <label class="dpi-field" title="The proof JPEG's own resolution - read from its file when possible, otherwise defaulted to a common 300dpi guess. Used with the job's dpi to scale the proof to the correct physical size - edit this if it's wrong for your proof">
       Proof <input type="number" id="proofDpi" min="1" step="1" placeholder="dpi"> dpi
     </label>
+    <label class="dpi-field" title="Set the proof's width directly in real-world units instead of by DPI - the most reliable way to size it if you know the repeat's real width (e.g. from the job spec), since it sidesteps any DPI/metadata confusion entirely">
+      Width <input type="number" id="proofWidthField" min="0.01" step="any"> <span id="proofWidthUnit">mm</span>
+    </label>
     <span class="chint" id="jobDpiHint"></span>
     <div class="slider-wrap">
       <span style="color:#9aa1ab;font-size:11px;">Composite</span>

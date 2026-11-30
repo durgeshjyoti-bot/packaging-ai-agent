@@ -1771,8 +1771,46 @@ function recomputeProofScale() {
   const proofDpi = +$("proofDpi").value;
   state.compare.jpegScale = (jobDpi && proofDpi > 0) ? jobDpi / proofDpi : 1;
   drawCompare();
+  syncProofWidthField();
 }
 $("proofDpi").addEventListener("input", recomputeProofScale);
+
+// A second, DPI-free way to size the proof: type its real-world width
+// directly (e.g. "70mm" if that's the repeat's known width from the job
+// spec). This sidesteps DPI/metadata entirely - useful since a JPEG's or
+// TIFF's embedded resolution tag can be wrong or use an unexpected unit,
+// which no amount of DPI-field math can fix. Keeps whatever offset/position
+// is already set; only the scale changes.
+function currentProofWidthFileUnits() {
+  const img = state.compare.jpegImg;
+  return img ? img.naturalWidth * state.compare.jpegScale : 0;
+}
+function fileUnitsToDisplay(filePx) {
+  const jobDpi = state.plates[0] && state.plates[0].dpi;
+  if (!jobDpi) return filePx;
+  const inches = filePx / jobDpi;
+  return state.rulerUnit === "in" ? inches : inches * 25.4;
+}
+function displayToFileUnits(value) {
+  const jobDpi = state.plates[0] && state.plates[0].dpi;
+  if (!jobDpi) return value;
+  const inches = state.rulerUnit === "in" ? value : value / 25.4;
+  return inches * jobDpi;
+}
+function syncProofWidthField() {
+  $("proofWidthUnit").textContent = state.rulerUnit;
+  const w = fileUnitsToDisplay(currentProofWidthFileUnits());
+  if (document.activeElement !== $("proofWidthField")) {
+    $("proofWidthField").value = w ? (Math.round(w * 100) / 100) : "";
+  }
+}
+$("proofWidthField").addEventListener("input", () => {
+  const img = state.compare.jpegImg;
+  const widthFilePx = displayToFileUnits(+$("proofWidthField").value);
+  if (!img || !(widthFilePx > 0)) return;
+  state.compare.jpegScale = widthFilePx / img.naturalWidth;
+  drawCompare();
+});
 
 $("btnResetProofPosition").addEventListener("click", () => {
   state.compare.jpegOffsetX = 0; state.compare.jpegOffsetY = 0;
@@ -1793,6 +1831,7 @@ $("btnFitProof").addEventListener("click", () => {
   state.compare.jpegOffsetX = (canvas.width - img.naturalWidth * fitScale) / 2;
   state.compare.jpegOffsetY = (canvas.height - img.naturalHeight * fitScale) / 2;
   drawCompare();
+  syncProofWidthField();
 });
 
 let proofDragging = false, proofLastX = 0, proofLastY = 0;
@@ -1821,4 +1860,5 @@ $("compareCanvas").addEventListener("wheel", (e) => {
   const factor = e.deltaY < 0 ? 1.05 : 1 / 1.05;
   state.compare.jpegScale = clamp(state.compare.jpegScale * factor, 0.05, 20);
   drawCompare();
+  syncProofWidthField();
 }, { passive: false });
