@@ -15,7 +15,7 @@ const state = {
   scale: 1,
   panX: 0,
   panY: 0,
-  compare: { mode: "slider", blinkShowJpeg: false, jpegImg: null, jpegOffsetX: 0, jpegOffsetY: 0, jpegScale: 1, positioning: false },
+  compare: { mode: "slider", blinkShowJpeg: false, jpegImg: null, jpegOffsetX: 0, jpegOffsetY: 0, jpegScale: 1, positioning: false, viewScale: null, viewPanX: 0, viewPanY: 0 },
   fallbackIdx: 0,
   mirrored: false,
   rotation: 0, // 0 | 90 | 180 | 270 - baked into the composite canvas itself, see rotateCanvas()
@@ -1097,6 +1097,39 @@ function buildFullResComposite() {
   return state.mirrored ? mirrorCanvas(rotated) : rotated;
 }
 
+// Same idea as buildFullResComposite, but cropped to only whatever region
+// is actually on screen right now (same file-pixel bounds the deep-zoom
+// crop logic already computes), rather than the whole job. A multi-plate
+// job's full-resolution composite can be huge, and an operator who zoomed
+// in to check one specific spot almost never wants the whole file in the
+// exported/sent snapshot - the pixels were cropped per-plate at native
+// resolution either way, so this costs no quality.
+function buildViewportComposite() {
+  const ref = state.plates[0];
+  if (!ref) return buildFullResComposite();
+  const vb = currentViewportFileBounds();
+  const x0 = Math.max(0, Math.floor(vb.x0)), y0 = Math.max(0, Math.floor(vb.y0));
+  const x1 = Math.min(ref.width, Math.ceil(vb.x1)), y1 = Math.min(ref.height, Math.ceil(vb.y1));
+  const cw = Math.max(1, x1 - x0), ch = Math.max(1, y1 - y0);
+  // the view covers (at least) the whole job - just export the whole thing,
+  // same as before, rather than a pointless crop that ends up the same size
+  if (x0 <= 0 && y0 <= 0 && x1 >= ref.width && y1 >= ref.height) return buildFullResComposite();
+  const tmp = document.createElement("canvas");
+  tmp.width = cw; tmp.height = ch;
+  const ctx = tmp.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, cw, ch);
+  state.order.forEach(id => {
+    const plate = plateById(id);
+    if (!plate.visible) return;
+    ctx.globalCompositeOperation = plate.isComposite ? "source-over" : "multiply";
+    ctx.drawImage(getPlateCropCanvas(plate, x0, y0, cw, ch), 0, 0);
+  });
+  ctx.globalCompositeOperation = "source-over";
+  const rotated = rotateCanvas(tmp, state.rotation);
+  return state.mirrored ? mirrorCanvas(rotated) : rotated;
+}
+
 function mirrorCanvas(src) {
   const out = document.createElement("canvas");
   out.width = src.width; out.height = src.height;
@@ -1509,9 +1542,10 @@ function requireOperatorName() {
 }
 
 /* ---- export snapshot ---- */
-$("btnExportPng").addEventListener("click", () => {
+$("btnExportPng").addEventListener("click", async () => {
   if (!requireOperatorName()) return;
-  buildFullResComposite().toBlob(async (blob) => {
+  const note = (await customPrompt("Any comment or question for prepress about this snapshot? (optional)")) || "";
+  buildViewportComposite().toBlob(async (blob) => {
     const data = new Uint8Array(await blob.arrayBuffer());
     const savedPath = await window.desktop.saveReportFile({
       jobFolderPath: state.jobFolderPath,
@@ -1520,6 +1554,15 @@ $("btnExportPng").addEventListener("click", () => {
       data,
       isText: false
     });
+    if (note.trim()) {
+      await window.desktop.saveReportFile({
+        jobFolderPath: state.jobFolderPath,
+        operatorName: state.operatorName,
+        filename: `${state.jobName}_composite-check-note.txt`,
+        data: note,
+        isText: true
+      });
+    }
     showToast("Snapshot saved to " + savedPath, savedPath);
   });
 });
@@ -1582,7 +1625,7 @@ $("btnSubmitApproval").addEventListener("click", async () => {
   const hubAddress = $("hubAddress").value.trim();
   if (!hubAddress) { showToast("Enter the approval hub's address first (e.g. 192.168.1.50:4848)"); $("hubAddress").focus(); return; }
   const notes = (await customPrompt("Anything prepress should know about this job? (optional)")) || "";
-  buildFullResComposite().toBlob(async (blob) => {
+  buildViewportComposite().toBlob(async (blob) => {
     const imageData = new Uint8Array(await blob.arrayBuffer());
     const result = await window.desktop.submitForApproval({
       hubAddress, jobName: state.jobName, operatorName: state.operatorName, notes, imageData
@@ -1772,6 +1815,7 @@ function openCompareWithBytes(bytes) {
     state.compare.jpegImg = img;
     state.compare.jpegOffsetX = 0;
     state.compare.jpegOffsetY = 0;
+    state.compare.viewScale = null; // re-fit the view itself to the window on a fresh open
     recomputeProofScale();
     $("compareOverlay").classList.remove("hidden");
     $("compareSlider").value = 0;
@@ -1834,8 +1878,34 @@ function drawCompare() {
       ctx.globalAlpha = 1;
     }
   }
+  applyCompareViewTransform();
+}
+
+// Zoom/pan of the compare *view* itself - separate from jpegScale/jpegOffset
+// above, which move/resize the proof image within the comparison. Same
+// translate+scale-from-origin pattern as the main viewer's applyTransform(),
+// so detail can be inspected here the same way, without affecting Position
+// Proof at all.
+const COMPARE_MAX_SCALE = 40;
+function applyCompareViewTransform() {
+  const canvas = $("compareCanvas");
+  const stageEl = $("compareStage");
+  if (!canvas.width || !stageEl.clientWidth) return;
+  if (state.compare.viewScale == null) {
+    const fitScale = Math.min(stageEl.clientWidth / canvas.width, stageEl.clientHeight / canvas.height, 1) * 0.96;
+    state.compare.viewScale = fitScale > 0 ? fitScale : 1;
+    state.compare.viewPanX = (stageEl.clientWidth - canvas.width * state.compare.viewScale) / 2;
+    state.compare.viewPanY = (stageEl.clientHeight - canvas.height * state.compare.viewScale) / 2;
+  }
+  canvas.style.transform = `translate(${state.compare.viewPanX}px, ${state.compare.viewPanY}px) scale(${state.compare.viewScale})`;
+  canvas.style.transformOrigin = "0 0";
+  $("compareZoomLabel").textContent = Math.round(state.compare.viewScale * 100) + "%";
   updateProofResizeHandle();
 }
+$("compareZoomIn").addEventListener("click", () => { state.compare.viewScale = clamp((state.compare.viewScale || 1) * 1.25, 0.02, COMPARE_MAX_SCALE); applyCompareViewTransform(); });
+$("compareZoomOut").addEventListener("click", () => { state.compare.viewScale = clamp((state.compare.viewScale || 1) / 1.25, 0.02, COMPARE_MAX_SCALE); applyCompareViewTransform(); });
+$("compareZoomFit").addEventListener("click", () => { state.compare.viewScale = null; applyCompareViewTransform(); });
+window.addEventListener("resize", () => { if (!$("compareOverlay").classList.contains("hidden") && state.compare.viewScale == null) applyCompareViewTransform(); });
 
 // A visible, draggable handle at the proof's bottom-right corner - an
 // explicit, unambiguous way to resize it by mouse (the top-left corner
@@ -1885,10 +1955,36 @@ window.addEventListener("mouseup", () => { proofResizing = false; });
 $("compareSlider").addEventListener("input", () => { state.compare.mode = "slider"; drawCompare(); });
 $("compareCanvas").addEventListener("click", () => {
   if (state.compare.positioning) return; // a plain click while positioning is just the end of a drag
+  if (compareViewMoved) { compareViewMoved = false; return; } // just finished panning the view, not a real click
   state.compare.mode = "blink";
   state.compare.blinkShowJpeg = !state.compare.blinkShowJpeg;
   drawCompare();
 });
+
+// Drag-to-pan the compare view itself (not the proof) when not in Position
+// Proof mode - a separate listener from the proof-drag one below, which
+// only acts while positioning is on, so the two never fight over the same
+// mousedown. A small movement threshold keeps a plain click (blink toggle)
+// working even though both start the same way.
+let compareViewDragging = false, compareViewMoved = false, compareViewLastX = 0, compareViewLastY = 0;
+$("compareCanvas").addEventListener("mousedown", (e) => {
+  if (state.compare.positioning) return; // the proof-drag listener below handles this case
+  compareViewDragging = true;
+  compareViewMoved = false;
+  compareViewLastX = e.clientX; compareViewLastY = e.clientY;
+  $("compareCanvas").classList.add("panning");
+});
+window.addEventListener("mousemove", (e) => {
+  if (!compareViewDragging) return;
+  const dx = e.clientX - compareViewLastX, dy = e.clientY - compareViewLastY;
+  if (Math.abs(dx) > 2 || Math.abs(dy) > 2) compareViewMoved = true;
+  if (!compareViewMoved) return;
+  state.compare.viewPanX += dx;
+  state.compare.viewPanY += dy;
+  compareViewLastX = e.clientX; compareViewLastY = e.clientY;
+  applyCompareViewTransform();
+});
+window.addEventListener("mouseup", () => { compareViewDragging = false; $("compareCanvas").classList.remove("panning"); });
 window.addEventListener("keydown", (e) => {
   if (e.code === "Space" && !$("compareOverlay").classList.contains("hidden")) {
     e.preventDefault();
@@ -2016,7 +2112,30 @@ window.addEventListener("mousemove", (e) => {
 });
 window.addEventListener("mouseup", () => { proofDragging = false; });
 $("compareCanvas").addEventListener("wheel", (e) => {
-  if (!state.compare.positioning) return;
+  if (!state.compare.positioning) {
+    // not positioning the proof - the wheel zooms/pans the *view* instead,
+    // same ctrlKey convention as everywhere else (pinch/Ctrl+wheel = zoom,
+    // anything else = pan), anchored on the cursor like the main viewer
+    if (compareViewDragging) return;
+    e.preventDefault();
+    const canvas = $("compareCanvas");
+    if (!e.ctrlKey) {
+      state.compare.viewPanX -= e.deltaX;
+      state.compare.viewPanY -= e.deltaY;
+      applyCompareViewTransform();
+      return;
+    }
+    const stageRect = $("compareStage").getBoundingClientRect();
+    const sx = e.clientX - stageRect.left, sy = e.clientY - stageRect.top;
+    const scaleBefore = state.compare.viewScale || 1;
+    const clx = (sx - state.compare.viewPanX) / scaleBefore, cly = (sy - state.compare.viewPanY) / scaleBefore;
+    const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
+    state.compare.viewScale = clamp(scaleBefore * factor, 0.02, COMPARE_MAX_SCALE);
+    state.compare.viewPanX = sx - clx * state.compare.viewScale;
+    state.compare.viewPanY = sy - cly * state.compare.viewScale;
+    applyCompareViewTransform();
+    return;
+  }
   // same trackpad-pan-fires-wheel-events issue as the main canvas - ignore
   // scale changes while a drag is already in progress
   if (proofDragging) return;
