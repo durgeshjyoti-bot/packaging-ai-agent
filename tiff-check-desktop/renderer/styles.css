@@ -141,7 +141,10 @@ input[type="text"], input[type="number"] {
   font-weight: 700; margin: 12px 0 6px;
 }
 .pv-section-label:first-of-type { margin-top: 0; }
-.wheel-wrap { display: flex; gap: 12px; align-items: center; margin-bottom: 2px; }
+.wheel-wrap {
+  display: flex; flex-direction: column; align-items: center; gap: 8px; margin-bottom: 8px;
+}
+.wheel-wrap .meta { text-align: center; }
 .wheel-wrap canvas {
   border-radius: 50%; cursor: crosshair;
   box-shadow: 0 0 0 3px #15171a, 0 0 0 4px rgba(255,255,255,.08), 0 4px 10px rgba(0,0,0,.4);

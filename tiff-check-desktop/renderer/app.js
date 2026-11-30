@@ -546,6 +546,12 @@ function openColorPopover(anchorEl, plate, onApply) {
       const row = pop.querySelector("#s" + ch).parentElement;
       row.querySelector("span").textContent = working[ch.toLowerCase()];
     });
+    // the V (brightness) row's value readout - was left permanently empty
+    // (just its styled background box, with nothing ever written into it),
+    // which looked like a stray disconnected bar floating past the slider
+    const vPct = Math.round(rgbToHsv(...rgbNow()).v * 100);
+    pop.querySelector("#pvValue").value = vPct;
+    pop.querySelector("#pvValueSpan").textContent = vPct;
   }
 
   function render() {
@@ -558,11 +564,9 @@ function openColorPopover(anchorEl, plate, onApply) {
       <div class="pv-section-label">Hue &amp; saturation</div>
       <div class="wheel-wrap">
         <canvas id="pvWheel" width="120" height="120"></canvas>
-        <div style="flex:1;">
-          <div class="cmyk-row"><label>V</label><input type="range" id="pvValue" min="0" max="100" value="${Math.round(rgbToHsv(r,g,b).v*100)}"><span></span></div>
-          <div class="meta" style="color:#9aa1ab;">Click the wheel for hue/saturation</div>
-        </div>
+        <div class="meta" style="color:#9aa1ab;">Click the wheel for hue/saturation</div>
       </div>
+      <div class="cmyk-row"><label>V</label><input type="range" id="pvValue" min="0" max="100" value="${Math.round(rgbToHsv(r,g,b).v*100)}"><span id="pvValueSpan">${Math.round(rgbToHsv(r,g,b).v*100)}</span></div>
       <div class="pv-section-label">CMYK</div>
       <div class="cmyk-row"><label>C</label><input type="range" id="sC" min="0" max="100" value="${working.c}"><span>${working.c}</span></div>
       <div class="cmyk-row"><label>M</label><input type="range" id="sM" min="0" max="100" value="${working.m}"><span>${working.m}</span></div>
@@ -706,10 +710,16 @@ function openColorPopover(anchorEl, plate, onApply) {
   window.addEventListener("mousemove", onWinMove);
   window.addEventListener("mouseup", onWinUp);
 
-  pop.style.left = clamp(rect.left, 8, window.innerWidth - 280) + "px";
-  pop.style.top = clamp(rect.bottom + 6, 8, window.innerHeight - 420) + "px";
+  // position using the popover's REAL rendered size, not a guessed
+  // constant - the old hardcoded 420px guess was already short of its
+  // actual height (which varies with content) well before this fix, so a
+  // swatch clicked lower on a tall plate list could open a popover with
+  // its Done button below the window, unreachable without resizing
   pop.classList.remove("hidden");
   render();
+  const popH = pop.offsetHeight, popW = pop.offsetWidth;
+  pop.style.left = clamp(rect.left, 8, window.innerWidth - popW - 8) + "px";
+  pop.style.top = clamp(rect.bottom + 6, 8, window.innerHeight - popH - 8) + "px";
 
   setTimeout(() => document.addEventListener("click", onDocClick), 0);
 }
