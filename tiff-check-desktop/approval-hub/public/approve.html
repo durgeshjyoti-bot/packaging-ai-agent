@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Approve Queue</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div class="topbar">
+    <h1>Approve Queue</h1>
+    <span class="sub" id="pendingCount"></span>
+    <span class="spacer"></span>
+    <label style="color:var(--text-dim);font-size:13px;">Deciding as
+      <select id="whoAmI" style="width:auto;display:inline-block;margin-left:6px;"></select>
+    </label>
+    <a href="/">Home</a>
+  </div>
+  <div class="wrap" id="list"></div>
+
+<script>
+// No internet is available here, so there's no real push notification -
+// this page polls the hub every few seconds instead and relies on being
+// left open in a tab. The pending count in both the tab title and the
+// header is kept obvious so it's hard to miss while glancing over.
+let approverNames = [];
+
+async function loadConfig() {
+  const cfg = await fetch('/api/config').then(r => r.json());
+  approverNames = cfg.approverNames || [];
+  const sel = document.getElementById('whoAmI');
+  sel.innerHTML = approverNames.map(n => `<option>${esc(n)}</option>`).join('');
+}
+
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+function timeAgo(iso) {
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (s < 60) return s + 's ago';
+  if (s < 3600) return Math.round(s / 60) + 'm ago';
+  if (s < 86400) return Math.round(s / 3600) + 'h ago';
+  return Math.round(s / 86400) + 'd ago';
+}
+
+async function refresh() {
+  const list = await fetch('/api/requests?status=pending').then(r => r.json());
+  document.title = (list.length ? `(${list.length}) ` : '') + 'Approve Queue';
+  document.getElementById('pendingCount').textContent = list.length + ' pending';
+  const el = document.getElementById('list');
+  if (!list.length) { el.innerHTML = '<div class="empty">Nothing waiting on approval right now.</div>'; return; }
+  el.innerHTML = list.map(r => `
+    <div class="card" data-id="${r.id}">
+      <span class="pill pending">Pending</span>
+      <h3>${esc(r.jobName)}</h3>
+      <div class="meta">Submitted by ${esc(r.operatorName)} · ${timeAgo(r.submittedAt)}</div>
+      ${r.notes ? `<div class="meta">Note: ${esc(r.notes)}</div>` : ''}
+      <img src="/api/requests/${r.id}/image" alt="snapshot" loading="lazy">
+      <div class="actions">
+        <button class="approve" data-action="approved">Approve</button>
+        <button class="deny" data-action="denied">Deny</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+document.getElementById('list').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-action]');
+  if (!btn) return;
+  const card = btn.closest('.card');
+  const id = card.dataset.id;
+  const decision = btn.dataset.action;
+  const decidedBy = document.getElementById('whoAmI').value;
+  let reason = '';
+  if (decision === 'denied') {
+    reason = prompt('Reason for denying this (shown to the operator)?') || '';
+    if (reason === null) return;
+  }
+  btn.disabled = true;
+  await fetch(`/api/requests/${id}/decide`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ decision, decidedBy, reason })
+  });
+  refresh();
+});
+
+loadConfig().then(refresh);
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

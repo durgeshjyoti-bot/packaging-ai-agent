@@ -66,6 +66,7 @@
     <button id="btnSaveSession">Save Colors</button>
     <button id="btnExportPng">Export Snapshot</button>
     <button id="btnCompareJpeg">Compare with JPEG…</button>
+    <button class="primary" id="btnSubmitApproval" title="Send this composite to the prepress QC Approval Hub for Approve/Deny">Submit for Approval</button>
     <button id="btnBackToAssign">← Edit Colors</button>
   </div>
   <div class="viewer-body">
@@ -96,6 +97,11 @@
         </label>
       </div>
       <button class="primary" id="btnSaveReport" style="width:100%;margin-top:8px;">Save QC Report</button>
+      <div class="cl-section" style="margin-top:18px;">
+        <label class="cl-label">Approval hub</label>
+        <input type="text" id="hubAddress" placeholder="e.g. 192.168.1.50:4848">
+        <div class="meta" id="hubQueueStatus" style="margin-top:6px;"></div>
+      </div>
     </div>
   </div>
   <div class="bottom-bar" id="bottomBar">
@@ -163,6 +169,18 @@
 
 <!-- transient save confirmation -->
 <div id="toast" class="toast hidden"></div>
+
+<!-- generic text-prompt modal (Electron doesn't support window.prompt) -->
+<div id="customPromptOverlay" class="modal-overlay hidden">
+  <div class="modal-box">
+    <div class="modal-message" id="customPromptMessage"></div>
+    <input type="text" id="customPromptInput">
+    <div class="modal-actions">
+      <button id="customPromptCancel">Cancel</button>
+      <button id="customPromptOk" class="primary">OK</button>
+    </div>
+  </div>
+</div>
 
 <script src="vendor/pako_inflate.min.js"></script>
 <script src="vendor/UTIF.js"></script>

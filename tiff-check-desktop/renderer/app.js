@@ -804,6 +804,7 @@ function enterViewer() {
   state.cropOrigin = { x: 0, y: 0 };
   state.cropScale = 1;
   loadChecklistState();
+  flushPendingApprovalsNow();
   recomposite();
   scheduleCropEvaluation();
 }
@@ -1548,7 +1549,82 @@ function saveChecklistState() {
 $("vegLogoCheck").addEventListener("change", (e) => { state.vegLogoChecked = e.target.checked; saveChecklistState(); });
 $("operatorName").addEventListener("input", (e) => { state.operatorName = e.target.value; saveChecklistState(); });
 
+/* ============================================================
+   QC Approval Hub - submit a snapshot for prepress approve/deny
+   ============================================================ */
+const HUB_ADDRESS_KEY = "tiffcheck_hubAddress"; // one global setting, not per-job
+function loadHubAddress() {
+  try { $("hubAddress").value = localStorage.getItem(HUB_ADDRESS_KEY) || ""; } catch (e) { /* ignore */ }
+}
+$("hubAddress").addEventListener("input", (e) => {
+  try { localStorage.setItem(HUB_ADDRESS_KEY, e.target.value.trim()); } catch (e2) { /* ignore */ }
+});
+
+async function refreshHubQueueStatus() {
+  const n = await window.desktop.pendingApprovalCount();
+  const el = $("hubQueueStatus");
+  el.textContent = n > 0 ? `${n} submission${n === 1 ? "" : "s"} waiting to send (hub was unreachable)` : "";
+  el.classList.toggle("warn", n > 0);
+}
+async function flushPendingApprovalsNow() {
+  const hubAddress = $("hubAddress").value.trim();
+  if (!hubAddress) return;
+  const { flushed } = await window.desktop.flushPendingApprovals({ hubAddress });
+  if (flushed > 0) showToast(`Sent ${flushed} queued submission${flushed === 1 ? "" : "s"} to the approval hub now that it's reachable`);
+  refreshHubQueueStatus();
+}
+loadHubAddress();
+refreshHubQueueStatus();
+setInterval(flushPendingApprovalsNow, 60000);
+
+$("btnSubmitApproval").addEventListener("click", async () => {
+  if (!requireOperatorName()) return;
+  const hubAddress = $("hubAddress").value.trim();
+  if (!hubAddress) { showToast("Enter the approval hub's address first (e.g. 192.168.1.50:4848)"); $("hubAddress").focus(); return; }
+  const notes = (await customPrompt("Anything prepress should know about this job? (optional)")) || "";
+  buildFullResComposite().toBlob(async (blob) => {
+    const imageData = new Uint8Array(await blob.arrayBuffer());
+    const result = await window.desktop.submitForApproval({
+      hubAddress, jobName: state.jobName, operatorName: state.operatorName, notes, imageData
+    });
+    if (result.queued) {
+      showToast("Hub not reachable right now - queued, will send automatically once it's back");
+    } else {
+      showToast(`Submitted "${state.jobName}" for approval`);
+    }
+    refreshHubQueueStatus();
+  });
+});
+
 function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+// Electron's renderer doesn't support window.prompt() (it logs "is and
+// will not be supported" and just returns without showing anything) - this
+// is a plain in-page replacement, same call shape (returns the typed text,
+// or null if cancelled) so every former prompt() call site can just await it.
+function customPrompt(message, defaultValue = "") {
+  return new Promise((resolve) => {
+    const overlay = $("customPromptOverlay"), input = $("customPromptInput");
+    const okBtn = $("customPromptOk"), cancelBtn = $("customPromptCancel");
+    $("customPromptMessage").textContent = message;
+    input.value = defaultValue;
+    overlay.classList.remove("hidden");
+    input.focus(); input.select();
+    function cleanup(result) {
+      overlay.classList.add("hidden");
+      okBtn.removeEventListener("click", onOk);
+      cancelBtn.removeEventListener("click", onCancel);
+      input.removeEventListener("keydown", onKey);
+      resolve(result);
+    }
+    function onOk() { cleanup(input.value); }
+    function onCancel() { cleanup(null); }
+    function onKey(e) { if (e.key === "Enter") onOk(); else if (e.key === "Escape") onCancel(); }
+    okBtn.addEventListener("click", onOk);
+    cancelBtn.addEventListener("click", onCancel);
+    input.addEventListener("keydown", onKey);
+  });
+}
 
 function buildReportHtml() {
   const now = new Date();
@@ -1595,7 +1671,7 @@ $("btnCompareJpeg").addEventListener("click", async () => {
   let jpegFile = state.jpegFiles[0];
   if (state.jpegFiles.length > 1) {
     const names = state.jpegFiles.map((f, i) => `${i + 1}: ${f.name}`).join("\n");
-    const pick = prompt("Multiple JPEGs found in the folder. Enter the number to use:\n" + names, "1");
+    const pick = await customPrompt("Multiple JPEGs found in the folder. Enter the number to use:\n" + names, "1");
     const idx = (parseInt(pick, 10) || 1) - 1;
     jpegFile = state.jpegFiles[idx] || state.jpegFiles[0];
   }

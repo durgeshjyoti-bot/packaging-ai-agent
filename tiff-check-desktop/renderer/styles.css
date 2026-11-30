@@ -57,6 +57,8 @@ input[type="text"], input[type="number"] {
 }
 
 .hidden { display: none !important; }
+.meta { color: var(--text-dim); font-size: 11px; }
+.meta.warn { color: var(--warn); }
 
 /* ---------- Screens ---------- */
 .screen { height: 100%; display: flex; flex-direction: column; }
@@ -375,3 +377,15 @@ input[type="text"], input[type="number"] {
   padding: 10px 14px; max-width: 360px; font-size: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.5);
 }
 .toast button { display: block; margin-top: 8px; }
+
+.modal-overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 300;
+  display: flex; align-items: center; justify-content: center;
+}
+.modal-box {
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 18px; width: 360px; box-shadow: 0 20px 48px rgba(0,0,0,.5);
+}
+.modal-message { margin-bottom: 10px; font-size: 13px; }
+.modal-box input[type="text"] { width: 100%; margin-bottom: 14px; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
