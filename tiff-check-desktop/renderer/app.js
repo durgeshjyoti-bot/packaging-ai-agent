@@ -1157,7 +1157,22 @@ function screenToCanvasLocal(sx, sy) {
 }
 
 stage.addEventListener("wheel", (e) => {
+  // A trackpad's two-finger scroll fires real wheel events too, and on a
+  // Mac that's the natural gesture to try for panning - but every wheel
+  // event was being treated as a zoom request, so a plain pan swipe (or
+  // one firing mid-drag from residual trackpad contact) made the zoom
+  // level flicker/jump instead of just moving the view. Match the same
+  // convention Photoshop itself uses (and the one browsers already follow
+  // for pinch): ctrlKey means zoom - true for an actual pinch gesture or
+  // literal Ctrl+wheel - anything else just pans.
+  if (panning) return;
   e.preventDefault();
+  if (!e.ctrlKey) {
+    state.panX -= e.deltaX; state.panY -= e.deltaY;
+    applyTransform();
+    scheduleCropEvaluation();
+    return;
+  }
   const stageRect = stage.getBoundingClientRect();
   const sx = e.clientX - stageRect.left, sy = e.clientY - stageRect.top;
   const { clx, cly } = screenToCanvasLocal(sx, sy); // anchor point, before changing scale
@@ -1720,7 +1735,53 @@ function drawCompare() {
       ctx.globalAlpha = 1;
     }
   }
+  updateProofResizeHandle();
 }
+
+// A visible, draggable handle at the proof's bottom-right corner - an
+// explicit, unambiguous way to resize it by mouse (the top-left corner
+// stays put), alongside Ctrl+scroll and the DPI/Width fields.
+function updateProofResizeHandle() {
+  const handle = $("proofResizeHandle");
+  const img = state.compare.jpegImg;
+  if (!state.compare.positioning || !img) { handle.classList.add("hidden"); return; }
+  const canvas = $("compareCanvas");
+  const stageRect = $("compareStage").getBoundingClientRect();
+  const canvasRect = canvas.getBoundingClientRect();
+  const k = canvas.width ? canvasRect.width / canvas.width : 1; // canvas px -> screen px
+  const cornerCanvasX = state.compare.jpegOffsetX + img.naturalWidth * state.compare.jpegScale;
+  const cornerCanvasY = state.compare.jpegOffsetY + img.naturalHeight * state.compare.jpegScale;
+  const screenX = canvasRect.left + cornerCanvasX * k, screenY = canvasRect.top + cornerCanvasY * k;
+  handle.classList.remove("hidden");
+  handle.style.left = (screenX - stageRect.left) + "px";
+  handle.style.top = (screenY - stageRect.top) + "px";
+}
+
+let proofResizing = false;
+$("proofResizeHandle").addEventListener("mousedown", (e) => {
+  e.stopPropagation(); // don't also start a whole-proof move drag
+  proofResizing = true;
+});
+window.addEventListener("mousemove", (e) => {
+  if (!proofResizing) return;
+  const img = state.compare.jpegImg;
+  const canvas = $("compareCanvas");
+  const rect = canvas.getBoundingClientRect();
+  if (!img || !rect.width) return;
+  const k = canvas.width / rect.width;
+  // new size = distance from the (fixed) top-left anchor to the cursor,
+  // in the proof's own native pixels, keeping its aspect ratio
+  const canvasX = (e.clientX - rect.left) * k, canvasY = (e.clientY - rect.top) * k;
+  const wScale = (canvasX - state.compare.jpegOffsetX) / img.naturalWidth;
+  const hScale = (canvasY - state.compare.jpegOffsetY) / img.naturalHeight;
+  const newScale = (wScale + hScale) / 2; // average the two axes so a slightly diagonal drag still scales uniformly
+  if (newScale > 0.02) {
+    state.compare.jpegScale = clamp(newScale, 0.02, 40);
+    drawCompare();
+    syncProofWidthField();
+  }
+});
+window.addEventListener("mouseup", () => { proofResizing = false; });
 
 $("compareSlider").addEventListener("input", () => { state.compare.mode = "slider"; drawCompare(); });
 $("compareCanvas").addEventListener("click", () => {
@@ -1765,6 +1826,7 @@ $("btnPositionProof").addEventListener("click", () => {
   state.compare.positioning = !state.compare.positioning;
   $("btnPositionProof").classList.toggle("active", state.compare.positioning);
   $("compareCanvas").classList.toggle("positioning", state.compare.positioning);
+  updateProofResizeHandle();
 });
 function recomputeProofScale() {
   const jobDpi = state.plates[0] && state.plates[0].dpi;
@@ -1856,7 +1918,22 @@ window.addEventListener("mousemove", (e) => {
 window.addEventListener("mouseup", () => { proofDragging = false; });
 $("compareCanvas").addEventListener("wheel", (e) => {
   if (!state.compare.positioning) return;
+  // same trackpad-pan-fires-wheel-events issue as the main canvas - ignore
+  // scale changes while a drag is already in progress
+  if (proofDragging) return;
   e.preventDefault();
+  if (!e.ctrlKey) {
+    // plain two-finger scroll nudges the proof's position instead of its
+    // size - same ctrlKey convention as the main canvas (pinch/Ctrl+wheel
+    // = resize, anything else = move)
+    const canvas = $("compareCanvas");
+    const rect = canvas.getBoundingClientRect();
+    const k = rect.width ? canvas.width / rect.width : 1;
+    state.compare.jpegOffsetX -= e.deltaX * k;
+    state.compare.jpegOffsetY -= e.deltaY * k;
+    drawCompare();
+    return;
+  }
   const factor = e.deltaY < 0 ? 1.05 : 1 / 1.05;
   state.compare.jpegScale = clamp(state.compare.jpegScale * factor, 0.05, 20);
   drawCompare();
