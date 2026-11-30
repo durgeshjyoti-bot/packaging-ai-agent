@@ -1496,8 +1496,20 @@ function rulerMouseMove(e) {
   `;
 }
 
+// Both saves land in <job folder>/QC Reports/<operator name>/ (see main.js)
+// - without a name, that falls back to a generic "unassigned" folder, which
+// defeats the point of a per-operator paper trail. Require it up front
+// instead of silently filing things away where nobody will think to look.
+function requireOperatorName() {
+  if (state.operatorName && state.operatorName.trim()) return true;
+  showToast("Enter your name in \"Checked by\" first, so this files under your own folder");
+  $("operatorName").focus();
+  return false;
+}
+
 /* ---- export snapshot ---- */
 $("btnExportPng").addEventListener("click", () => {
+  if (!requireOperatorName()) return;
   buildFullResComposite().toBlob(async (blob) => {
     const data = new Uint8Array(await blob.arrayBuffer());
     const savedPath = await window.desktop.saveReportFile({
@@ -1564,6 +1576,7 @@ function buildReportHtml() {
 }
 
 $("btnSaveReport").addEventListener("click", async () => {
+  if (!requireOperatorName()) return;
   const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 16);
   const savedPath = await window.desktop.saveReportFile({
     jobFolderPath: state.jobFolderPath,
