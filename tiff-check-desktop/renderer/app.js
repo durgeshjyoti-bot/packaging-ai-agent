@@ -1104,6 +1104,12 @@ function buildFullResComposite() {
 // in to check one specific spot almost never wants the whole file in the
 // exported/sent snapshot - the pixels were cropped per-plate at native
 // resolution either way, so this costs no quality.
+// Stashed by every buildViewportComposite() call so the export/submit
+// handlers can save it alongside the image - if a crop is ever reported as
+// showing the wrong region again, this gives the exact numbers that produced
+// it instead of having to guess a reproduction after the fact.
+let lastViewportCompositeDebug = null;
+
 function buildViewportComposite() {
   const ref = state.plates[0];
   if (!ref) return buildFullResComposite();
@@ -1122,7 +1128,14 @@ function buildViewportComposite() {
   // Also covers the (now impossible to get wrong, but still worth having as
   // a backstop) case of the view being scrolled entirely off the file, where
   // there'd be nothing real to crop to at all.
-  if (x1 - x0 <= 0 || y1 - y0 <= 0 || (x0 <= 0 && y0 <= 0 && x1 >= ref.width && y1 >= ref.height)) return buildFullResComposite();
+  const wholeJobVisible = x1 - x0 <= 0 || y1 - y0 <= 0 || (x0 <= 0 && y0 <= 0 && x1 >= ref.width && y1 >= ref.height);
+  lastViewportCompositeDebug = {
+    savedAt: new Date().toISOString(), vb, x0, y0, x1, y1, wholeJobVisible,
+    scale: state.scale, panX: state.panX, panY: state.panY, rotation: state.rotation, mirrored: state.mirrored,
+    cropMode: state.cropMode, cropOrigin: state.cropOrigin, cropScale: state.cropScale,
+    cropBounds: state.cropBounds, refWidth: ref.width, refHeight: ref.height
+  };
+  if (wholeJobVisible) return buildFullResComposite();
   const cw = x1 - x0, ch = y1 - y0;
   const tmp = document.createElement("canvas");
   tmp.width = cw; tmp.height = ch;
@@ -1573,6 +1586,15 @@ $("btnExportPng").addEventListener("click", async () => {
         isText: true
       });
     }
+    if (lastViewportCompositeDebug) {
+      await window.desktop.saveReportFile({
+        jobFolderPath: state.jobFolderPath,
+        operatorName: state.operatorName,
+        filename: `.${state.jobName}_composite-check-debug.json`,
+        data: JSON.stringify(lastViewportCompositeDebug, null, 2),
+        isText: true
+      });
+    }
     showToast("Snapshot saved to " + savedPath, savedPath);
   });
 });
@@ -1644,6 +1666,15 @@ $("btnSubmitApproval").addEventListener("click", async () => {
       showToast("Hub not reachable right now - queued, will send automatically once it's back");
     } else {
       showToast(`Submitted "${state.jobName}" for approval`);
+    }
+    if (lastViewportCompositeDebug) {
+      window.desktop.saveReportFile({
+        jobFolderPath: state.jobFolderPath,
+        operatorName: state.operatorName,
+        filename: `.${state.jobName}_composite-check-debug.json`,
+        data: JSON.stringify(lastViewportCompositeDebug, null, 2),
+        isText: true
+      });
     }
     refreshHubQueueStatus();
   });
