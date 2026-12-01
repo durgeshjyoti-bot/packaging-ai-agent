@@ -107,7 +107,12 @@ ipcMain.handle("reveal-in-folder", async (_evt, filePath) => {
 // here: without one, a submit against a hub that's simply offline right
 // now would hang for the OS's full TCP timeout (often a minute or more)
 // instead of falling back to the local queue promptly.
-function postJson(hostPort, urlPath, payload, timeoutMs = 4000) {
+// 15s, not 4s - both callers send a full snapshot image as base64, which on
+// a real shop-floor Wi-Fi connection (not loopback) can take longer than a
+// few seconds, especially for a large multi-plate job's full-resolution
+// composite; a too-short timeout here looks identical to "hub is down" even
+// though the hub is fine and the upload would have finished given more time.
+function postJson(hostPort, urlPath, payload, timeoutMs = 15000) {
   return new Promise((resolve, reject) => {
     const [hostname, portStr] = hostPort.split(":");
     const body = Buffer.from(JSON.stringify(payload), "utf8");
@@ -160,7 +165,7 @@ ipcMain.handle("flush-pending-approvals", async (_evt, { hubAddress }) => {
   let files;
   try { files = await fs.readdir(PENDING_DIR); } catch { return { flushed: 0, remaining: 0 }; }
   const jsonFiles = files.filter((f) => f.endsWith(".json"));
-  let flushed = 0;
+  let flushed = 0, lastError = null;
   for (const f of jsonFiles) {
     const full = path.join(PENDING_DIR, f);
     try {
@@ -168,12 +173,14 @@ ipcMain.handle("flush-pending-approvals", async (_evt, { hubAddress }) => {
       await postJson(hubAddress, "/api/requests", payload);
       await fs.unlink(full);
       flushed++;
-    } catch {
-      // still unreachable (or this one item failed) - leave it queued
+    } catch (err) {
+      // still unreachable (or this one item failed) - leave it queued, but
+      // keep the real reason so it's not just a silent, unexplained retry
+      lastError = err.message;
     }
   }
   const remaining = jsonFiles.length - flushed;
-  return { flushed, remaining };
+  return { flushed, remaining, lastError };
 });
 
 ipcMain.handle("pending-approval-count", async () => {

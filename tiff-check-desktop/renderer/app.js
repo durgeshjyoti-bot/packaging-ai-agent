@@ -1642,16 +1642,21 @@ $("hubAddress").addEventListener("input", (e) => {
   try { localStorage.setItem(HUB_ADDRESS_KEY, e.target.value.trim()); } catch (e2) { /* ignore */ }
 });
 
+// kept from the most recent retry attempt so the "waiting to send" message
+// can say WHY instead of just that it's stuck - a silent retry with no
+// visible reason was impossible to tell apart from a real bug
+let lastFlushError = null;
 async function refreshHubQueueStatus() {
   const n = await window.desktop.pendingApprovalCount();
   const el = $("hubQueueStatus");
-  el.textContent = n > 0 ? `${n} submission${n === 1 ? "" : "s"} waiting to send (hub was unreachable)` : "";
+  el.textContent = n > 0 ? `${n} submission${n === 1 ? "" : "s"} waiting to send${lastFlushError ? ` (${lastFlushError})` : " (hub was unreachable)"}` : "";
   el.classList.toggle("warn", n > 0);
 }
 async function flushPendingApprovalsNow() {
   const hubAddress = $("hubAddress").value.trim();
   if (!hubAddress) return;
-  const { flushed } = await window.desktop.flushPendingApprovals({ hubAddress });
+  const { flushed, lastError } = await window.desktop.flushPendingApprovals({ hubAddress });
+  lastFlushError = lastError || null;
   if (flushed > 0) showToast(`Sent ${flushed} queued submission${flushed === 1 ? "" : "s"} to the approval hub now that it's reachable`);
   refreshHubQueueStatus();
 }
@@ -1670,7 +1675,7 @@ $("btnSubmitApproval").addEventListener("click", async () => {
       hubAddress, jobName: state.jobName, operatorName: state.operatorName, notes, imageData
     });
     if (result.queued) {
-      showToast("Hub not reachable right now - queued, will send automatically once it's back");
+      showToast("Hub not reachable right now - queued, will send automatically once it's back" + (result.queueError ? ` (${result.queueError})` : ""));
     } else {
       showToast(`Submitted "${state.jobName}" for approval`);
     }
