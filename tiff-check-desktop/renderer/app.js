@@ -1108,12 +1108,22 @@ function buildViewportComposite() {
   const ref = state.plates[0];
   if (!ref) return buildFullResComposite();
   const vb = currentViewportFileBounds();
-  const x0 = Math.max(0, Math.floor(vb.x0)), y0 = Math.max(0, Math.floor(vb.y0));
-  const x1 = Math.min(ref.width, Math.ceil(vb.x1)), y1 = Math.min(ref.height, Math.ceil(vb.y1));
-  const cw = Math.max(1, x1 - x0), ch = Math.max(1, y1 - y0);
+  // clamp each edge into [0, ref.width]/[0, ref.height] independently (not
+  // just the lower bound) - if the view is panned even partly past an edge
+  // (easy to do without noticing near the bottom/right of a huge job), the
+  // unclamped-high end would land beyond the real file size, and since the
+  // other end of that same axis gets clamped down to it, the two could cross
+  // and produce a negative/degenerate (or just wrongly-shifted) crop instead
+  // of the intended region truncated at that edge.
+  const x0 = clamp(Math.floor(vb.x0), 0, ref.width), y0 = clamp(Math.floor(vb.y0), 0, ref.height);
+  const x1 = clamp(Math.ceil(vb.x1), 0, ref.width), y1 = clamp(Math.ceil(vb.y1), 0, ref.height);
   // the view covers (at least) the whole job - just export the whole thing,
-  // same as before, rather than a pointless crop that ends up the same size
-  if (x0 <= 0 && y0 <= 0 && x1 >= ref.width && y1 >= ref.height) return buildFullResComposite();
+  // same as before, rather than a pointless crop that ends up the same size.
+  // Also covers the (now impossible to get wrong, but still worth having as
+  // a backstop) case of the view being scrolled entirely off the file, where
+  // there'd be nothing real to crop to at all.
+  if (x1 - x0 <= 0 || y1 - y0 <= 0 || (x0 <= 0 && y0 <= 0 && x1 >= ref.width && y1 >= ref.height)) return buildFullResComposite();
+  const cw = x1 - x0, ch = y1 - y0;
   const tmp = document.createElement("canvas");
   tmp.width = cw; tmp.height = ch;
   const ctx = tmp.getContext("2d");
