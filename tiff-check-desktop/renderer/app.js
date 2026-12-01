@@ -1399,9 +1399,16 @@ $("btnRuler").addEventListener("click", () => {
 // aspect ratio matches the original file.
 function unrotateLocal(clx, cly, canvasW, canvasH, rotation) {
   switch (rotation) {
-    case 90: return { x: canvasH - cly, y: clx };
+    // the 90/270 cases were swapped - verified by placing a single marker
+    // pixel near one corner of an asymmetric test canvas, rotating it with
+    // rotateCanvas(), and confirming unrotateLocal recovers the original
+    // position; the old 90 case was actually rotateCanvas(270)'s inverse
+    // and vice versa, which only a non-center test point could catch (a
+    // rotation's own center always maps to itself either way, which is all
+    // earlier tests happened to check)
+    case 90: return { x: cly, y: canvasW - clx };
     case 180: return { x: canvasW - clx, y: canvasH - cly };
-    case 270: return { x: cly, y: canvasW - clx };
+    case 270: return { x: canvasH - cly, y: clx };
     default: return { x: clx, y: cly };
   }
 }
