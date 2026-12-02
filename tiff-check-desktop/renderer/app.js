@@ -1257,6 +1257,12 @@ stage.addEventListener("wheel", (e) => {
 let panning = false, lastX = 0, lastY = 0;
 stage.addEventListener("mousedown", (e) => {
   if (state.rulerMode) { rulerMouseDown(e); return; }
+  // without this, a drag that strays onto the checklist panel's text (easy
+  // to do on a fast/wide pan) starts the browser's own native text-selection
+  // drag at the same time - the two compete for mousemove events, which
+  // made the view appear to freeze for the rest of that drag and then jump
+  // to catch up once the selection drag ended, instead of panning smoothly
+  e.preventDefault();
   panning = true; lastX = e.clientX; lastY = e.clientY; $("mainCanvas").classList.add("grabbing");
 });
 window.addEventListener("mousemove", (e) => {
@@ -1981,6 +1987,7 @@ function updateProofResizeHandle() {
 
 let proofResizing = false;
 $("proofResizeHandle").addEventListener("mousedown", (e) => {
+  e.preventDefault(); // same stray-text-selection issue as the main canvas drag
   e.stopPropagation(); // don't also start a whole-proof move drag
   proofResizing = true;
 });
@@ -2022,6 +2029,7 @@ $("compareCanvas").addEventListener("click", () => {
 let compareViewDragging = false, compareViewMoved = false, compareViewLastX = 0, compareViewLastY = 0;
 $("compareCanvas").addEventListener("mousedown", (e) => {
   if (state.compare.positioning) return; // the proof-drag listener below handles this case
+  e.preventDefault(); // same stray-text-selection issue as the main canvas drag
   compareViewDragging = true;
   compareViewMoved = false;
   compareViewLastX = e.clientX; compareViewLastY = e.clientY;
@@ -2147,6 +2155,7 @@ $("btnFitProof").addEventListener("click", () => {
 let proofDragging = false, proofLastX = 0, proofLastY = 0;
 $("compareCanvas").addEventListener("mousedown", (e) => {
   if (!state.compare.positioning) return;
+  e.preventDefault(); // same stray-text-selection issue as the main canvas drag
   proofDragging = true;
   proofLastX = e.clientX; proofLastY = e.clientY;
 });
