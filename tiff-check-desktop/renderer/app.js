@@ -1041,6 +1041,17 @@ function currentViewportFileBounds() {
 }
 
 function evaluateCropMode() {
+  // Never run the (potentially expensive, synchronous) crop rebuild while a
+  // drag is actively in progress: switchViewMode() below recenters the view
+  // on the viewport's position at the START of this call, but a real drag
+  // keeps moving the mouse while that rebuild is running, so by the time it
+  // finishes and applies that recentering, the already-queued mousemove
+  // events for the mouse's further travel get applied on top of it - this
+  // is what looked like the view freezing for the rebuild's duration and
+  // then jumping once it caught up, rather than it happening at the start.
+  // scheduleCropEvaluation() is called again on mouseup so the crop bounds
+  // still get evaluated once the drag actually ends.
+  if (panning) return;
   if (!state.hasCappedPlates || !state.plates.length) return;
   const vb = currentViewportFileBounds();
   const viewW = vb.x1 - vb.x0, viewH = vb.y1 - vb.y0;
@@ -1275,7 +1286,10 @@ window.addEventListener("mousemove", (e) => {
 });
 window.addEventListener("mouseup", () => {
   rulerDragging = false;
+  const wasPanning = panning;
   panning = false; $("mainCanvas").classList.remove("grabbing");
+  // catch up on any crop-mode evaluation that was skipped while panning=true
+  if (wasPanning) scheduleCropEvaluation();
 });
 window.addEventListener("resize", () => { if (state.scale == null) { applyTransform(); } else { drawRulerBars(); } });
 
