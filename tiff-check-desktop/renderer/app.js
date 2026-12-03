@@ -1050,8 +1050,10 @@ function evaluateCropMode() {
   // is what looked like the view freezing for the rebuild's duration and
   // then jumping once it caught up, rather than it happening at the start.
   // scheduleCropEvaluation() is called again on mouseup so the crop bounds
-  // still get evaluated once the drag actually ends.
-  if (panning) return;
+  // still get evaluated once the drag actually ends. Scrollbar dragging
+  // (below) is a separate drag mechanism with the same risk, so it's
+  // included here too.
+  if (panning || scrollbarHDragging || scrollbarVDragging) return;
   if (!state.hasCappedPlates || !state.plates.length) return;
   const vb = currentViewportFileBounds();
   const viewW = vb.x1 - vb.x0, viewH = vb.y1 - vb.y0;
@@ -1195,6 +1197,13 @@ function applyTransform() {
   const realPixelZoom = state.scale / state.cropScale;
   canvas.classList.toggle("pixelated", realPixelZoom > 1.2);
   drawRulerBars();
+  updateScrollbars();
+  // the very first time the scrollbar tracks actually need a size (going
+  // from fit-to-window, where they're hidden, to any real zoom level), their
+  // getBoundingClientRect() can still report a stale pre-layout size in the
+  // same synchronous tick as the rest of this transform - a follow-up call
+  // on the next frame (once layout has definitely settled) self-corrects it
+  requestAnimationFrame(updateScrollbars);
 }
 
 $("btnFastPreview").addEventListener("click", () => {
@@ -1546,6 +1555,137 @@ function drawRulerAxis(ctx, lengthPx, stageRect, otherFixed, dpi, horizontal) {
     }
   }
 }
+
+/* ---- Photoshop-style scroll bars along the canvas edges - a steadier,
+   click-and-drag-anywhere-on-the-track way to navigate a large job than a
+   raw canvas drag, and familiar to anyone coming from Photoshop. Reuses
+   screenToFilePixels (already correct under rotation/mirror/crop) to work
+   out how a drag along the track should move pan, instead of re-deriving
+   separate rotation-aware formulas that could get the same kind of sign/
+   axis mistake unrotateLocal once had. ---- */
+
+// Empirically measures how a change in panX/panY affects the file-pixel
+// position at a fixed screen point (the Jacobian of screenToFilePixels
+// w.r.t. pan), then solves for the pan delta that produces a desired
+// file-space delta - correct under any rotation/mirror without needing a
+// separate formula for each case, since it's derived from the exact same
+// (already-tested) transform used everywhere else.
+function solvePanDeltaForFileDelta(wantedFileDX, wantedFileDY) {
+  const stageRect = stage.getBoundingClientRect();
+  const sx = stageRect.left + stageRect.width / 2, sy = stageRect.top + stageRect.height / 2;
+  const fp0 = screenToFilePixels(sx, sy);
+  // moving panX by +1 is equivalent to sampling 1 screen-px earlier in x
+  // (see screenToCanvasLocal: clx depends on (sx - panX)), likewise for panY
+  const fpPanX = screenToFilePixels(sx - 1, sy);
+  const fpPanY = screenToFilePixels(sx, sy - 1);
+  const dXdPanX = fpPanX.x - fp0.x, dYdPanX = fpPanX.y - fp0.y;
+  const dXdPanY = fpPanY.x - fp0.x, dYdPanY = fpPanY.y - fp0.y;
+  const det = dXdPanX * dYdPanY - dXdPanY * dYdPanX;
+  if (!(Math.abs(det) > 1e-9)) return { dPanX: 0, dPanY: 0 };
+  return {
+    dPanX: (dYdPanY * wantedFileDX - dXdPanY * wantedFileDY) / det,
+    dPanY: (-dYdPanX * wantedFileDX + dXdPanX * wantedFileDY) / det
+  };
+}
+
+function updateScrollbars() {
+  const trackH = $("scrollbarTrackH"), trackV = $("scrollbarTrackV");
+  const thumbH = $("scrollbarThumbH"), thumbV = $("scrollbarThumbV");
+  if (!state.plates.length) { trackH.classList.add("hidden"); trackV.classList.add("hidden"); return; }
+  const ref = state.plates[0];
+  const vb = currentViewportFileBounds();
+  const viewW = vb.x1 - vb.x0, viewH = vb.y1 - vb.y0;
+
+  const trackWpx = trackH.getBoundingClientRect().width;
+  const visFracX = clamp(viewW / ref.width, 0, 1);
+  const fitsX = visFracX >= 0.999;
+  trackH.classList.toggle("hidden", fitsX);
+  if (!fitsX && trackWpx > 0) {
+    const thumbWpx = Math.max(20, visFracX * trackWpx);
+    const scrollableFile = Math.max(1, ref.width - viewW);
+    const posFracX = clamp(vb.x0 / scrollableFile, 0, 1);
+    thumbH.style.width = thumbWpx + "px";
+    thumbH.style.left = (posFracX * (trackWpx - thumbWpx)) + "px";
+  }
+
+  const trackHpx = trackV.getBoundingClientRect().height;
+  const visFracY = clamp(viewH / ref.height, 0, 1);
+  const fitsY = visFracY >= 0.999;
+  trackV.classList.toggle("hidden", fitsY);
+  if (!fitsY && trackHpx > 0) {
+    const thumbHpx = Math.max(20, visFracY * trackHpx);
+    const scrollableFile = Math.max(1, ref.height - viewH);
+    const posFracY = clamp(vb.y0 / scrollableFile, 0, 1);
+    thumbV.style.height = thumbHpx + "px";
+    thumbV.style.top = (posFracY * (trackHpx - thumbHpx)) + "px";
+  }
+}
+
+// dragging the thumb pans by the exact distance it moved along the track;
+// clicking the bare track (not the thumb) jumps by one "page" (one
+// viewport's worth), same convention as a native scrollbar
+let scrollbarHDragging = false, scrollbarVDragging = false, scrollbarLastPos = 0;
+function scrollbarPan(wantedFileDX, wantedFileDY) {
+  const { dPanX, dPanY } = solvePanDeltaForFileDelta(wantedFileDX, wantedFileDY);
+  state.panX += dPanX; state.panY += dPanY;
+  applyTransform();
+  scheduleCropEvaluation();
+}
+$("scrollbarThumbH").addEventListener("mousedown", (e) => {
+  e.preventDefault(); e.stopPropagation();
+  scrollbarHDragging = true; scrollbarLastPos = e.clientX;
+  $("scrollbarThumbH").classList.add("active");
+});
+$("scrollbarThumbV").addEventListener("mousedown", (e) => {
+  e.preventDefault(); e.stopPropagation();
+  scrollbarVDragging = true; scrollbarLastPos = e.clientY;
+  $("scrollbarThumbV").classList.add("active");
+});
+$("scrollbarTrackH").addEventListener("mousedown", (e) => {
+  if (e.target !== e.currentTarget || !state.plates.length) return; // the thumb's own handler covers itself
+  e.preventDefault();
+  const ref = state.plates[0];
+  const vb = currentViewportFileBounds();
+  const trackRect = e.currentTarget.getBoundingClientRect();
+  const clickFrac = (e.clientX - trackRect.left) / trackRect.width;
+  const clickFileX = clickFrac * ref.width;
+  const curCenterX = (vb.x0 + vb.x1) / 2;
+  scrollbarPan(clickFileX - curCenterX, 0);
+});
+$("scrollbarTrackV").addEventListener("mousedown", (e) => {
+  if (e.target !== e.currentTarget || !state.plates.length) return;
+  e.preventDefault();
+  const ref = state.plates[0];
+  const vb = currentViewportFileBounds();
+  const trackRect = e.currentTarget.getBoundingClientRect();
+  const clickFrac = (e.clientY - trackRect.top) / trackRect.height;
+  const clickFileY = clickFrac * ref.height;
+  const curCenterY = (vb.y0 + vb.y1) / 2;
+  scrollbarPan(0, clickFileY - curCenterY);
+});
+window.addEventListener("mousemove", (e) => {
+  if (!scrollbarHDragging && !scrollbarVDragging) return;
+  if (!state.plates.length) return;
+  const ref = state.plates[0];
+  if (scrollbarHDragging) {
+    const trackWpx = $("scrollbarTrackH").getBoundingClientRect().width;
+    const deltaTrackPx = e.clientX - scrollbarLastPos;
+    scrollbarLastPos = e.clientX;
+    scrollbarPan(deltaTrackPx * (ref.width / trackWpx), 0);
+  } else {
+    const trackHpx = $("scrollbarTrackV").getBoundingClientRect().height;
+    const deltaTrackPx = e.clientY - scrollbarLastPos;
+    scrollbarLastPos = e.clientY;
+    scrollbarPan(0, deltaTrackPx * (ref.height / trackHpx));
+  }
+});
+window.addEventListener("mouseup", () => {
+  if (!scrollbarHDragging && !scrollbarVDragging) return;
+  scrollbarHDragging = false; scrollbarVDragging = false;
+  $("scrollbarThumbH").classList.remove("active");
+  $("scrollbarThumbV").classList.remove("active");
+  scheduleCropEvaluation(); // catch up on anything skipped while dragging
+});
 
 $("rulerUnitBtn").addEventListener("click", () => {
   state.rulerUnit = state.rulerUnit === "mm" ? "in" : "mm";
