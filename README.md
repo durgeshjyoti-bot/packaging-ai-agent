@@ -22,6 +22,9 @@ and asking for help when a case isn't covered yet.
 - `playbooks/` — one doc per task (file check, cleanup, color management,
   trapping), each a step-by-step SOP plus the reasoning behind non-obvious
   decisions.
+- `recordings/` — drop screen recordings of real ArtPro sessions here
+  (gitignored, local only — see its README for naming convention and how
+  a session should process one into a playbook update).
 - `tiff-check/` — a separate, standalone tool (not part of the ArtPro agent
   above): a browser-based app for the engraving department to manually
   check separated TIFF plates against print/proof, replacing the old

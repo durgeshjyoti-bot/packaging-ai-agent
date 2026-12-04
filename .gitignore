@@ -4,3 +4,10 @@ dist/
 .DS_Store
 tiff-check-desktop/approval-hub/data/
 tiff-check-desktop/approval-hub/config.json
+
+# Raw screen recordings - large binaries, never commit these.
+# The local session reads them directly off disk (ffmpeg frame extraction,
+# audio transcription) and only the resulting playbook text goes into git.
+recordings/*
+!recordings/.gitkeep
+!recordings/README.md
