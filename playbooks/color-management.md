@@ -57,6 +57,28 @@ the 5th slug color at all yet.
      rename it to "Ground" once you've confirmed it is in fact the
      job's full background, not just a local accent.
 
+## Verifying mandatory/regulatory icons
+
+Packs carry a handful of mandatory regulatory marks — on the real job
+these were "Make In India," "Keep Your City Clean & Green," and "Swachh
+Bharat" (एक कदम स्वच्छता की ओर). These are typically placed-in stock
+graphics pulled from a shared **Logo** library folder (outside the job
+folder), often supplied as scaled-up TIFFs (e.g. `Make In India Logo
+400%.tif`, `SWACHH BHARAT LOGO 400%.tif`).
+
+Check each one individually (zoom in one at a time):
+
+1. **Ink build** — confirm the colored areas carry the ink percentages
+   they should.
+2. **Cutouts** — any white negative-space shape inside the icon (e.g. the
+   person silhouette or trash-can stripes inside a recycling mark) should
+   read as genuine **0% on every channel** in Paint Style — real printed
+   white, not the "Trans" non-printing state from `cleanup.md`. Checking
+   this matters because these icons are small and dense, so a
+   mis-painted cutout is easy to miss at normal zoom.
+3. **Quality** — general check that the linked artwork is sharp/clean at
+   the size it's placed, not a blurry low-res source.
+
 ## Still to document
 
 The recording this was captured from ends here — before the actual
@@ -65,5 +87,3 @@ repaint step. Still needs a walkthrough and writeup for:
 - Selecting every object built with the identified process tint
   combination (e.g. C60/Y100) and reassigning/repainting it onto the new
   spot separation.
-- Trapping.
-- Export.

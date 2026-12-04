@@ -1,9 +1,9 @@
 # Packaging AI Agent
 
 An agent that automates packaging prepress work in Esko ArtPro 23.11 (Mac):
-file checking/preflight, removing unwanted elements, color management, and
-trapping — following playbooks captured from real, human-driven sessions,
-and asking for help when a case isn't covered yet.
+file checking/preflight, removing unwanted elements, color management,
+trapping, and step & repeat — following playbooks captured from real,
+human-driven sessions, and asking for help when a case isn't covered yet.
 
 ## How this works
 
@@ -20,8 +20,8 @@ and asking for help when a case isn't covered yet.
 ## Repo layout
 
 - `playbooks/` — one doc per task (file check, cleanup, color management,
-  trapping), each a step-by-step SOP plus the reasoning behind non-obvious
-  decisions.
+  trapping, step & repeat), each a step-by-step SOP plus the reasoning
+  behind non-obvious decisions.
 - `recordings/` — drop screen recordings of real ArtPro sessions here
   (gitignored, local only — see its README for naming convention and how
   a session should process one into a playbook update).
@@ -37,11 +37,14 @@ and asking for help when a case isn't covered yet.
 
 ## Status
 
-Four playbooks are in from live walkthroughs: `file-check.md` and
+Five playbooks are in from live walkthroughs: `file-check.md` and
 `cleanup.md` are complete through job-size correction and junk-object
 removal; `color-management.md` covers the color audit (slug vs. actual
-separations) and adding a missing spot separation, but still needs a
-walkthrough of the repaint step; `trapping.md` covers vector trapping
-(spread/choke rules, trap distances, fixing trap-object ink recipes), but
-still needs image-level (Photoshop) trapping and export. `tiff-check` and
-`tiff-check-desktop` are working tools, independent of this effort.
+separations), adding a missing spot separation, and verifying mandatory
+regulatory icons, but still needs a walkthrough of the repaint step;
+`trapping.md` covers vector trapping (spread/choke rules, trap distances,
+fixing trap-object ink recipes), but still needs image-level (Photoshop)
+trapping; `step-and-repeat.md` covers the pre-export JPEG/PDF check,
+tiling the job to the press sheet, importing customer marks, and sizing
+the final sheet. Export itself is still pending a walkthrough. `tiff-check`
+and `tiff-check-desktop` are working tools, independent of this effort.
