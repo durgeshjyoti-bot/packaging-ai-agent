@@ -87,3 +87,23 @@ anything that is out-of-job or hidden on the page — not just the
 slug/KLD/die line, but any other stray or hidden object — then Fit. The
 goal is always to land exactly on the slug's stated job size (e.g.
 200×300mm).
+
+## Job folder structure
+
+Each job gets a root folder named `<Job Code> <Job Name> (<Party Name>)`,
+e.g. `JE32333 Gold Palak Paneer Snack (TLC Katni)`. The `.ap` working file
+lives directly in that root folder. Inside it, four subfolders:
+
+- **INPUT** — raw files as received from the party/designer: JPEG, CDR,
+  PDF.
+- **LINK** — the PSD files used for image-level trapping done in
+  Photoshop (separate from the vector trapping done in ArtPro — see
+  `trapping.md`); once that Photoshop trap work is exported to TIFF, the
+  TIFF is saved here too. These are the picture-linked raster files the
+  ArtPro artwork actually references.
+- **MAT** — the staging drop for the file as it comes out of import: this
+  is the "mat" folder referenced above (files land here with the
+  `...imported` suffix), and ArtPro's own TIFF export taken at import
+  time is also kept here.
+- **OUT** — the final exported TIFFs once the job is completely
+  finished.

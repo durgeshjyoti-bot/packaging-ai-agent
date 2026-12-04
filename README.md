@@ -37,9 +37,11 @@ and asking for help when a case isn't covered yet.
 
 ## Status
 
-First playbooks are in from a live walkthrough: `file-check.md` and
+Four playbooks are in from live walkthroughs: `file-check.md` and
 `cleanup.md` are complete through job-size correction and junk-object
 removal; `color-management.md` covers the color audit (slug vs. actual
 separations) and adding a missing spot separation, but still needs a
-walkthrough of the repaint step, trapping, and export. `tiff-check` and
+walkthrough of the repaint step; `trapping.md` covers vector trapping
+(spread/choke rules, trap distances, fixing trap-object ink recipes), but
+still needs image-level (Photoshop) trapping and export. `tiff-check` and
 `tiff-check-desktop` are working tools, independent of this effort.
