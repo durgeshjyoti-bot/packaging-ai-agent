@@ -37,6 +37,9 @@ and asking for help when a case isn't covered yet.
 
 ## Status
 
-Scaffolding only so far for the ArtPro agent itself. First real playbook is
-pending a live walkthrough of an actual ArtPro file. `tiff-check` and
-`tiff-check-desktop` are working tools, independent of that effort.
+First playbooks are in from a live walkthrough: `file-check.md` and
+`cleanup.md` are complete through job-size correction and junk-object
+removal; `color-management.md` covers the color audit (slug vs. actual
+separations) and adding a missing spot separation, but still needs a
+walkthrough of the repaint step, trapping, and export. `tiff-check` and
+`tiff-check-desktop` are working tools, independent of this effort.
