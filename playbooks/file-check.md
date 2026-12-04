@@ -28,8 +28,12 @@ the printed artwork:
 - **Slug** — an info block (seen bottom of the page in practice) with party
   name, job name, job date, printing method (Reverse Job vs. Surface),
   cylinder type (Electronic, etc.), poly/layer type (e.g. "4 LAYER"), job
-  size, pet size, circumference size, cylinder size, and the job's color
-  count + swatches (e.g. "COLOUR: 5").
+  size, pet size, circumference size, cylinder size, marketing person,
+  designer name, and the job's color count + swatches (e.g. "COLOUR: 5").
+  The exact fields present vary a bit job to job (e.g. poly/layer type
+  options seen so far: 2 LAYER, 2 LAYER (MILKY), 2.5 LAYER, 3 LAYER, 4
+  LAYER) — read what's actually on the slug rather than assuming a fixed
+  field set.
 - **KLD** — the same category of reference info, positioned to the side of
   the artwork.
 

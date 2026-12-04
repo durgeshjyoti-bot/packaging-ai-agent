@@ -29,6 +29,20 @@ Opening the **Separations** panel (toolbar icon) on this job showed only
 the file had been built in straight process color, with no spot ink for
 the 5th slug color at all yet.
 
+**This generalizes — confirmed on a second, different job**
+(`JE32307 Mayuri Henna Mehandi Cone.ap`, party MK POLYTECH): slug stated
+"COLOUR: 7" against a file that only had 6 separations defined (Cyan,
+Magenta, Yellow, Black, plus two customer-specified Pantones — PANTONE
+2449 C and PANTONE 3515 C, given actual Pantone codes rather than
+functional names since these came with known specs from the brand,
+unlike the invented "Ground"/"Green" case above). Here it wasn't just one
+hidden color but **two**: a gold tone built as C20/M30/Y100, and a navy
+blue tone built as roughly C100/M98 — both got promoted to their own
+spot separations ("Gold" and "Blue"). Lesson confirmed: don't assume only
+one color is hiding in the process build — check every slug-named color
+against the Separations panel, and expect to add more than one new
+separation when the job calls for it.
+
 ## Finding the hidden process-built color
 
 1. Open the **Separations** panel and compare its list against the
@@ -79,11 +93,11 @@ Check each one individually (zoom in one at a time):
 3. **Quality** — general check that the linked artwork is sharp/clean at
    the size it's placed, not a blurry low-res source.
 
-## Still to document
+## Repainting onto the new separation
 
-The recording this was captured from ends here — before the actual
-repaint step. Still needs a walkthrough and writeup for:
-
-- Selecting every object built with the identified process tint
-  combination (e.g. C60/Y100) and reassigning/repainting it onto the new
-  spot separation.
+Once the new spot separation exists, select the process-built object(s)
+and open **Paint Style**: zero out the old process channels that were
+simulating the color (Cyan/Magenta/Yellow as applicable) and set the new
+spot separation to 100% by hand. Confirmed on the second job above — no
+shortcut/batch command, it's a manual repaint per object (or selection of
+objects sharing that exact build).

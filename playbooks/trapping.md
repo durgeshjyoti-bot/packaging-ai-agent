@@ -20,7 +20,11 @@ Photoshop-specific agent, not a gap in this one.
 done through the floating **Interactive Trapping** panel:
 
 - **Distance** — the trap amount, set per-edge/per-case (see below).
-- **Corners** — left at default (`mitered`).
+- **Corners** — `mitered` or `rounded` depending on the shape being
+  trapped (confirmed varies by job/graphic — e.g. a sharp-edged logo
+  mark used `mitered`, while intricate silhouette/cutout shapes on a
+  different job used `rounded`). Match it to the shape, not a fixed
+  default.
 - **Mode** — left at `Overprint`.
 - **Miter Limit** — left at default (`4.000`).
 - **Spread / Spread Part / Choke / Choke Part / Other Part** — the
