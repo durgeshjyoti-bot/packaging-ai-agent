@@ -42,15 +42,17 @@ folded into this one. This agent covers ArtPro work only.
 
 ## Status
 
-Five playbooks are in from live walkthroughs: `file-check.md` and
-`cleanup.md` are complete through job-size correction and junk-object
-removal; `color-management.md` covers the color audit (slug vs. actual
-separations), adding a missing spot separation, and verifying mandatory
-regulatory icons, but still needs a walkthrough of the repaint step;
+Five playbooks are in from live walkthroughs across two different jobs/
+styles (confirming the playbooks generalize, not just job-specific
+quirks): `file-check.md` and `cleanup.md` are complete through job-size
+correction and junk-object removal; `color-management.md` covers the
+color audit (slug vs. actual separations — confirmed a job can hide more
+than one process-built color), adding missing spot separations, the
+manual repaint step, and verifying mandatory regulatory icons;
 `trapping.md` covers vector trapping (spread/choke rules, trap distances,
-fixing trap-object ink recipes) — this agent's trapping scope; image-level
-(Photoshop) trapping is a separate agent's concern, not a gap here;
-`step-and-repeat.md` covers the pre-export JPEG/PDF check,
-tiling the job to the press sheet, importing customer marks, and sizing
-the final sheet. `tiff-check` and `tiff-check-desktop` are working tools,
-independent of this effort.
+Corners mitered-vs-rounded, fixing trap-object ink recipes) — this
+agent's trapping scope; image-level (Photoshop) trapping is a separate
+agent's concern, not a gap here; `step-and-repeat.md` covers the
+pre-export JPEG/PDF check, tiling the job to the press sheet, importing
+customer marks, and sizing the final sheet. `tiff-check` and
+`tiff-check-desktop` are working tools, independent of this effort.
