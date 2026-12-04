@@ -5,9 +5,10 @@ file checking/preflight, removing unwanted elements, color management,
 trapping, and step & repeat — following playbooks captured from real,
 human-driven sessions, and asking for help when a case isn't covered yet.
 
-**Export is out of scope for this agent** — it's a different enough process
-(own tooling, own output requirements) that it'll be its own separate agent
-later, not a playbook folded into this one.
+**Out of scope for this agent:** export, and image-level (Photoshop)
+trapping — both are different enough processes (different tooling
+entirely) that they'll be their own separate agents later, not playbooks
+folded into this one. This agent covers ArtPro work only.
 
 ## How this works
 
@@ -47,8 +48,9 @@ removal; `color-management.md` covers the color audit (slug vs. actual
 separations), adding a missing spot separation, and verifying mandatory
 regulatory icons, but still needs a walkthrough of the repaint step;
 `trapping.md` covers vector trapping (spread/choke rules, trap distances,
-fixing trap-object ink recipes), but still needs image-level (Photoshop)
-trapping; `step-and-repeat.md` covers the pre-export JPEG/PDF check,
+fixing trap-object ink recipes) — this agent's trapping scope; image-level
+(Photoshop) trapping is a separate agent's concern, not a gap here;
+`step-and-repeat.md` covers the pre-export JPEG/PDF check,
 tiling the job to the press sheet, importing customer marks, and sizing
 the final sheet. `tiff-check` and `tiff-check-desktop` are working tools,
 independent of this effort.

@@ -10,8 +10,9 @@ how the whole job gets trapped, not a special case for this graphic alone.
 **Scope note:** this covers trapping of vector artwork only. Placed
 raster images (photos) are trapped separately in Photoshop and brought
 back in via picture links (see "Job folder structure" in
-`file-check.md` — the `LINK` folder) — that sub-workflow is still to be
-documented.
+`file-check.md` — the `LINK` folder). That Photoshop sub-workflow is out
+of scope for this agent entirely — it belongs to a separate,
+Photoshop-specific agent, not a gap in this one.
 
 ## Tool
 
@@ -70,6 +71,3 @@ not just at the whole-object level).
 
 - What `Object → Path` was being used for mid-trap in the recording —
   unclear from the video alone, need to ask next time.
-- Image-level trapping done in Photoshop (via the `LINK` folder
-  workflow) and the re-import back into ArtPro.
-- Export.
