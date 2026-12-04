@@ -897,11 +897,17 @@ function rotateCanvas(src, degrees) {
 // Redraws mainCanvas with whatever is currently visible/ordered/colored,
 // without changing pan/zoom or which mode (whole-file vs. deep-zoom crop) is
 // active - every existing toggle/reorder/recolor hook just calls this.
-function recomposite() {
+//
+// rebuildCropContent is async (see its own comment), so this is too - but
+// every caller is a fire-and-forget UI event handler that doesn't need to
+// wait on it, and applyTransform() still runs synchronously below against
+// whatever mainCanvas already holds, so the view doesn't just sit blank/stale
+// until the rebuild finishes.
+async function recomposite() {
   if (!state.plates.length) return;
   invalidateWholeFileCompositeCache();
   if (state.cropMode) {
-    rebuildCropContent(state.cropBounds.x0, state.cropBounds.y0, state.cropBounds.x1, state.cropBounds.y1);
+    await rebuildCropContent(state.cropBounds.x0, state.cropBounds.y0, state.cropBounds.x1, state.cropBounds.y1);
   } else {
     rebuildWholeFileContent();
   }
@@ -956,19 +962,28 @@ function rebuildWholeFileContent() {
 // [x0,x1)x[y0,y1) region (real file pixels) - this is what lets a file too
 // large for one safe canvas still be inspected pixel-for-pixel once zoomed
 // in close enough that the region itself fits safely.
-function rebuildCropContent(x0, y0, x1, y1) {
+// Bumped on every rebuildCropContent call and captured at its start; if a
+// later call starts (and finishes) before an earlier one's awaited worker
+// job comes back, the earlier one's result is now stale (the user panned
+// further, or toggled something else, before it finished) and must be
+// dropped instead of clobbering the newer view with an outdated region.
+let cropRebuildGeneration = 0;
+async function rebuildCropContent(x0, y0, x1, y1) {
+  const myGeneration = ++cropRebuildGeneration;
   const cw = x1 - x0, ch = y1 - y0;
   const tmp = document.createElement("canvas");
   tmp.width = cw; tmp.height = ch;
   const ctx = tmp.getContext("2d");
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, cw, ch);
-  state.order.forEach(id => {
+  for (const id of state.order) {
     const plate = plateById(id);
-    if (!plate.visible) return;
+    if (!plate.visible) continue;
+    const cropCanvas = await getPlateCropCanvas(plate, x0, y0, cw, ch);
+    if (myGeneration !== cropRebuildGeneration) return false; // superseded mid-flight
     ctx.globalCompositeOperation = plate.isComposite ? "source-over" : "multiply";
-    ctx.drawImage(getPlateCropCanvas(plate, x0, y0, cw, ch), 0, 0);
-  });
+    ctx.drawImage(cropCanvas, 0, 0);
+  }
   ctx.globalCompositeOperation = "source-over";
   const rotated = rotateCanvas(tmp, state.rotation);
   const canvas = $("mainCanvas");
@@ -978,6 +993,7 @@ function rebuildCropContent(x0, y0, x1, y1) {
   state.cropOrigin = { x: x0, y: y0 };
   state.cropScale = 1; // a crop is always built at true 1:1 native resolution
   state.cropBounds = { x0, y0, x1, y1 };
+  return true;
 }
 
 // Returns a tinted canvas covering exactly [x0,x0+cw)x[y0,y0+ch) of one
@@ -998,23 +1014,55 @@ function rebuildCropContent(x0, y0, x1, y1) {
 // 32-bit value instead of four separate byte writes (a standard canvas
 // perf technique - safe here since every desktop Electron build runs on
 // little-endian hardware).
-function getPlateCropCanvas(plate, x0, y0, cw, ch) {
-  const out = document.createElement("canvas");
-  out.width = cw; out.height = ch;
-  const octx = out.getContext("2d");
+// A single reusable worker handles the expensive per-pixel re-tint path
+// below (see crop-worker.js and getPlateCropCanvas's own comment for why),
+// correlating requests/responses by an incrementing job id.
+const cropWorker = new Worker("crop-worker.js");
+let cropWorkerNextJobId = 1;
+const cropWorkerPending = new Map();
+cropWorker.onmessage = (e) => {
+  const { jobId, bitmap } = e.data;
+  const pending = cropWorkerPending.get(jobId);
+  cropWorkerPending.delete(jobId);
+  if (pending) pending.resolve(bitmap);
+};
+function tintCropOnWorker(cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows) {
+  return new Promise((resolve) => {
+    const jobId = cropWorkerNextJobId++;
+    cropWorkerPending.set(jobId, { resolve });
+    cropWorker.postMessage(
+      { jobId, cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows },
+      [grayRows.buffer]
+    );
+  });
+}
+
+// Async only because the (!isComposite) branch below offloads its work to a
+// worker and awaits the result - the other two branches are already
+// synchronous-fast (one GPU drawImage, or a handful of bulk TypedArray row
+// copies) and just return immediately, so callers never actually wait on
+// those paths. Returns either a <canvas> (the two fast branches) or an
+// ImageBitmap (the worker branch) - rebuildCropContent's drawImage() call
+// accepts either one identically.
+async function getPlateCropCanvas(plate, x0, y0, cw, ch) {
   if (!plate.safetyCapped) {
-    octx.drawImage(plate.layerCanvas, x0, y0, cw, ch, 0, 0, cw, ch);
+    const out = document.createElement("canvas");
+    out.width = cw; out.height = ch;
+    out.getContext("2d").drawImage(plate.layerCanvas, x0, y0, cw, ch, 0, 0, cw, ch);
     return out;
   }
   const srcW = plate.width, srcH = plate.height;
   // the part of [x0,x0+cw) that actually falls inside the source plate
   const vx0 = Math.max(0, -x0), vx1 = Math.min(cw, srcW - x0);
+  const out = document.createElement("canvas");
+  out.width = cw; out.height = ch;
   if (vx1 <= vx0) return out; // crop is entirely off the plate - leave transparent
   const vy0 = Math.max(0, -y0), vy1 = Math.min(ch, srcH - y0);
 
-  const imgData = octx.createImageData(cw, ch);
-  const out32 = new Uint32Array(imgData.data.buffer);
   if (plate.isComposite) {
+    const octx = out.getContext("2d");
+    const imgData = octx.createImageData(cw, ch);
+    const out32 = new Uint32Array(imgData.data.buffer);
     const src = plate.fullRgba, src32 = new Uint32Array(src.buffer, src.byteOffset, src.length / 4);
     for (let y = vy0; y < vy1; y++) {
       const srcRow = (y0 + y) * srcW + x0, dRow = y * cw;
@@ -1026,15 +1074,13 @@ function getPlateCropCanvas(plate, x0, y0, cw, ch) {
   let [r, g, b] = cmykToRgb(plate.color.c, plate.color.m, plate.color.y, plate.color.k);
   if (plate.colorKind === "white" && r > 245 && g > 245 && b > 245) [r, g, b] = [130, 190, 255];
   const rgb = r | (g << 8) | (b << 16); // alpha (ink) filled in per pixel below
-  for (let y = vy0; y < vy1; y++) {
-    const srcRow = (y0 + y) * srcW + x0, dRow = y * cw;
-    for (let x = vx0; x < vx1; x++) {
-      const ink = 255 - plate.fullGray[srcRow + x];
-      out32[dRow + x] = rgb | (ink << 24);
-    }
-  }
-  octx.putImageData(imgData, 0, 0);
-  return out;
+
+  // Hand the worker only the rows it actually needs (a real memcpy, cheap),
+  // not the whole plate - fullGray can be huge, but the per-pixel re-tint
+  // math that's actually slow only ever touches these rows anyway.
+  const sliceRowStart = y0 + vy0, sliceRowCount = vy1 - vy0;
+  const grayRows = plate.fullGray.slice(sliceRowStart * srcW, (sliceRowStart + sliceRowCount) * srcW);
+  return tintCropOnWorker(cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows);
 }
 
 /* ---- deep-zoom crop mode: decide when to switch, keeping the view visually
@@ -1097,10 +1143,19 @@ function evaluateCropMode() {
 // Runs a content rebuild that changes mainCanvas's own size/meaning (entering
 // or leaving crop mode, or re-centering the crop), then restores the same
 // apparent zoom level and screen position so the switch itself is invisible.
-function switchViewMode(rebuildFn) {
+//
+// rebuildFn may be async (rebuildCropContent is, for a safety-capped plate -
+// see its own comment) and may return `false` if it got superseded by a
+// later call before finishing; in that case this skips the pan/scale
+// recompute below entirely, since it would otherwise be computed from
+// mainCanvas's OLD size/content (this call's rebuild never got to update it)
+// and the newer call that superseded it will do its own correct recompute
+// once it finishes.
+async function switchViewMode(rebuildFn) {
   const oldScale = state.scale, oldCropScale = state.cropScale;
   const stageRect = stage.getBoundingClientRect();
-  rebuildFn();
+  const applied = await rebuildFn();
+  if (applied === false) return;
   const canvas = $("mainCanvas");
   // keep scale/cropScale (the real on-screen pixel zoom) constant across the
   // switch - this ratio was previously inverted, which made the view jump to
