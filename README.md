@@ -5,6 +5,10 @@ file checking/preflight, removing unwanted elements, color management,
 trapping, and step & repeat — following playbooks captured from real,
 human-driven sessions, and asking for help when a case isn't covered yet.
 
+**Export is out of scope for this agent** — it's a different enough process
+(own tooling, own output requirements) that it'll be its own separate agent
+later, not a playbook folded into this one.
+
 ## How this works
 
 1. A human does the work once in ArtPro, in a **local** Claude Code session
@@ -46,5 +50,5 @@ regulatory icons, but still needs a walkthrough of the repaint step;
 fixing trap-object ink recipes), but still needs image-level (Photoshop)
 trapping; `step-and-repeat.md` covers the pre-export JPEG/PDF check,
 tiling the job to the press sheet, importing customer marks, and sizing
-the final sheet. Export itself is still pending a walkthrough. `tiff-check`
-and `tiff-check-desktop` are working tools, independent of this effort.
+the final sheet. `tiff-check` and `tiff-check-desktop` are working tools,
+independent of this effort.
