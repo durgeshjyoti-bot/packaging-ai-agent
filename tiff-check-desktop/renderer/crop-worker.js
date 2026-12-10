@@ -221,17 +221,31 @@ self.onmessage = (e) => {
     self.postMessage({ jobId, pairs, overviewBitmap }, [overviewBitmap]);
     return;
   }
-  if (data.type === "trap-pair") {
-    const { jobId, idA, idB } = data;
-    if (!trapCache || !trapCache.ids.includes(idA) || !trapCache.ids.includes(idB)) {
-      self.postMessage({ jobId, bitmap: null });
+  if (data.type === "trap-plate") {
+    // All of one plate's own risk zones, OR'd together - so selecting a
+    // single plate (the same Ctrl/Cmd+click used for the Photoshop-style
+    // selection) answers "is THIS plate trapped against its neighbors or
+    // not" directly, without a separate pair-by-pair list to click through.
+    const { jobId, id } = data;
+    if (!trapCache || !trapCache.ids.includes(id)) {
+      self.postMessage({ jobId, bitmap: null, riskCount: 0, neighborCount: 0 });
       return;
     }
     const { w, h, ids, masks, dilated, r } = trapCache;
-    const i = ids.indexOf(idA), j = ids.indexOf(idB);
-    const { risk } = pairRiskMask(w, h, masks[i], masks[j], dilated[i], dilated[j], r);
-    const bitmap = maskToAlphaBitmap(risk, w, h, 0xff4c57e2);
-    self.postMessage({ jobId, bitmap }, [bitmap]);
+    const i = ids.indexOf(id);
+    const combined = new Uint8Array(w * h);
+    let neighborCount = 0;
+    for (let j = 0; j < ids.length; j++) {
+      if (j === i) continue;
+      const { risk, count } = pairRiskMask(w, h, masks[i], masks[j], dilated[i], dilated[j], r);
+      if (count === 0) continue;
+      neighborCount++;
+      for (let idx = 0, total = w * h; idx < total; idx++) if (risk[idx]) combined[idx] = 1;
+    }
+    let riskCount = 0;
+    for (let idx = 0, total = w * h; idx < total; idx++) if (combined[idx]) riskCount++;
+    const bitmap = maskToAlphaBitmap(combined, w, h, 0xff4c57e2);
+    self.postMessage({ jobId, bitmap, riskCount, neighborCount }, [bitmap]);
     return;
   }
   const { jobId, cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows } = data;
