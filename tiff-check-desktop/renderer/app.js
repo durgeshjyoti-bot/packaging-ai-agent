@@ -897,10 +897,17 @@ function rotateCanvas(src, degrees) {
 // Redraws mainCanvas with whatever is currently visible/ordered/colored,
 // without changing pan/zoom or which mode (whole-file vs. deep-zoom crop) is
 // active - every existing toggle/reorder/recolor hook just calls this.
-function recomposite() {
+//
+// rebuildCropContent is async (see its own comment), so this is too - but
+// every caller is a fire-and-forget UI event handler that doesn't need to
+// wait on it, and applyTransform() still runs synchronously below against
+// whatever mainCanvas already holds, so the view doesn't just sit blank/stale
+// until the rebuild finishes.
+async function recomposite() {
   if (!state.plates.length) return;
+  invalidateWholeFileCompositeCache();
   if (state.cropMode) {
-    rebuildCropContent(state.cropBounds.x0, state.cropBounds.y0, state.cropBounds.x1, state.cropBounds.y1);
+    await rebuildCropContent(state.cropBounds.x0, state.cropBounds.y0, state.cropBounds.x1, state.cropBounds.y1);
   } else {
     rebuildWholeFileContent();
   }
@@ -913,16 +920,41 @@ function recomposite() {
 // when the live view happens to be in deep-zoom crop mode (the comparison
 // should always be against the whole job, not whatever sub-region is
 // currently on screen).
+//
+// Cached, since compositing every plate (measured at ~500ms for a modest
+// multi-plate job) is far too slow to redo on every call - and
+// Compare-with-JPEG's resize handle calls this on every single mousemove
+// while dragging, which with no cache made that drag unusable (each frame
+// blocked the main thread for the full rebuild, so input queued up instead
+// of tracking the mouse). recomposite() invalidates this on every change
+// that could actually affect the pixels (color, visibility, order,
+// rotation, fast-preview) - see invalidateWholeFileCompositeCache() there.
+let wholeFileCompositeCache = null;
+function invalidateWholeFileCompositeCache() { wholeFileCompositeCache = null; }
 function buildWholeFileComposite() {
+  if (wholeFileCompositeCache) return wholeFileCompositeCache;
   const w = Math.max(...state.plates.map(p => p.workLayerCanvas.width));
   const h = Math.max(...state.plates.map(p => p.workLayerCanvas.height));
   const tmp = document.createElement("canvas");
   tmp.width = w; tmp.height = h;
   compositeOnto(tmp.getContext("2d"), w, h, "workLayerCanvas");
-  return { canvas: rotateCanvas(tmp, state.rotation), preRotW: w };
+  wholeFileCompositeCache = { canvas: rotateCanvas(tmp, state.rotation), preRotW: w };
+  return wholeFileCompositeCache;
 }
 
 function rebuildWholeFileContent() {
+  // Bumping the shared generation counter here (even though this function
+  // itself is synchronous and so can never be the STALE side of a race) is
+  // what lets a concurrently in-flight, awaited rebuildCropContent() call
+  // (see below) discover - once its worker round-trip finally resolves -
+  // that a whole-file switch already landed in the meantime and it must
+  // discard its own now-stale result instead of clobbering this one. Without
+  // this, that crop rebuild would finish, overwrite mainCanvas with outdated
+  // crop pixels, flip state.cropMode back to true, and recompute scale/pan
+  // from a mix of its own new cropScale and this call's now-superseded old
+  // scale - which looked exactly like the view freezing mid-drag/zoom and
+  // then snapping to a wrong, unrelated zoom level once it "caught up".
+  viewRebuildGeneration++;
   const { canvas: rotated, preRotW } = buildWholeFileComposite();
   const canvas = $("mainCanvas");
   // resizing a canvas forces a full reallocation+clear even when the value
@@ -942,19 +974,31 @@ function rebuildWholeFileContent() {
 // [x0,x1)x[y0,y1) region (real file pixels) - this is what lets a file too
 // large for one safe canvas still be inspected pixel-for-pixel once zoomed
 // in close enough that the region itself fits safely.
-function rebuildCropContent(x0, y0, x1, y1) {
+// Shared with rebuildWholeFileContent() above via viewRebuildGeneration:
+// bumped at the start of either rebuild path and captured here at this
+// call's start; if that shared counter has moved on by the time this call's
+// awaited worker job comes back - because a newer crop rebuild OR a
+// whole-file switch ran to completion first - this result is stale (the
+// user panned further, zoomed out past the crop threshold, or toggled
+// something else, before this finished) and must be dropped instead of
+// clobbering the newer view.
+let viewRebuildGeneration = 0;
+async function rebuildCropContent(x0, y0, x1, y1) {
+  const myGeneration = ++viewRebuildGeneration;
   const cw = x1 - x0, ch = y1 - y0;
   const tmp = document.createElement("canvas");
   tmp.width = cw; tmp.height = ch;
   const ctx = tmp.getContext("2d");
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, cw, ch);
-  state.order.forEach(id => {
+  for (const id of state.order) {
     const plate = plateById(id);
-    if (!plate.visible) return;
+    if (!plate.visible) continue;
+    const cropCanvas = await getPlateCropCanvas(plate, x0, y0, cw, ch);
+    if (myGeneration !== viewRebuildGeneration) return false; // superseded mid-flight
     ctx.globalCompositeOperation = plate.isComposite ? "source-over" : "multiply";
-    ctx.drawImage(getPlateCropCanvas(plate, x0, y0, cw, ch), 0, 0);
-  });
+    ctx.drawImage(cropCanvas, 0, 0);
+  }
   ctx.globalCompositeOperation = "source-over";
   const rotated = rotateCanvas(tmp, state.rotation);
   const canvas = $("mainCanvas");
@@ -964,6 +1008,7 @@ function rebuildCropContent(x0, y0, x1, y1) {
   state.cropOrigin = { x: x0, y: y0 };
   state.cropScale = 1; // a crop is always built at true 1:1 native resolution
   state.cropBounds = { x0, y0, x1, y1 };
+  return true;
 }
 
 // Returns a tinted canvas covering exactly [x0,x0+cw)x[y0,y0+ch) of one
@@ -984,23 +1029,55 @@ function rebuildCropContent(x0, y0, x1, y1) {
 // 32-bit value instead of four separate byte writes (a standard canvas
 // perf technique - safe here since every desktop Electron build runs on
 // little-endian hardware).
-function getPlateCropCanvas(plate, x0, y0, cw, ch) {
-  const out = document.createElement("canvas");
-  out.width = cw; out.height = ch;
-  const octx = out.getContext("2d");
+// A single reusable worker handles the expensive per-pixel re-tint path
+// below (see crop-worker.js and getPlateCropCanvas's own comment for why),
+// correlating requests/responses by an incrementing job id.
+const cropWorker = new Worker("crop-worker.js");
+let cropWorkerNextJobId = 1;
+const cropWorkerPending = new Map();
+cropWorker.onmessage = (e) => {
+  const { jobId, bitmap } = e.data;
+  const pending = cropWorkerPending.get(jobId);
+  cropWorkerPending.delete(jobId);
+  if (pending) pending.resolve(bitmap);
+};
+function tintCropOnWorker(cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows) {
+  return new Promise((resolve) => {
+    const jobId = cropWorkerNextJobId++;
+    cropWorkerPending.set(jobId, { resolve });
+    cropWorker.postMessage(
+      { jobId, cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows },
+      [grayRows.buffer]
+    );
+  });
+}
+
+// Async only because the (!isComposite) branch below offloads its work to a
+// worker and awaits the result - the other two branches are already
+// synchronous-fast (one GPU drawImage, or a handful of bulk TypedArray row
+// copies) and just return immediately, so callers never actually wait on
+// those paths. Returns either a <canvas> (the two fast branches) or an
+// ImageBitmap (the worker branch) - rebuildCropContent's drawImage() call
+// accepts either one identically.
+async function getPlateCropCanvas(plate, x0, y0, cw, ch) {
   if (!plate.safetyCapped) {
-    octx.drawImage(plate.layerCanvas, x0, y0, cw, ch, 0, 0, cw, ch);
+    const out = document.createElement("canvas");
+    out.width = cw; out.height = ch;
+    out.getContext("2d").drawImage(plate.layerCanvas, x0, y0, cw, ch, 0, 0, cw, ch);
     return out;
   }
   const srcW = plate.width, srcH = plate.height;
   // the part of [x0,x0+cw) that actually falls inside the source plate
   const vx0 = Math.max(0, -x0), vx1 = Math.min(cw, srcW - x0);
+  const out = document.createElement("canvas");
+  out.width = cw; out.height = ch;
   if (vx1 <= vx0) return out; // crop is entirely off the plate - leave transparent
   const vy0 = Math.max(0, -y0), vy1 = Math.min(ch, srcH - y0);
 
-  const imgData = octx.createImageData(cw, ch);
-  const out32 = new Uint32Array(imgData.data.buffer);
   if (plate.isComposite) {
+    const octx = out.getContext("2d");
+    const imgData = octx.createImageData(cw, ch);
+    const out32 = new Uint32Array(imgData.data.buffer);
     const src = plate.fullRgba, src32 = new Uint32Array(src.buffer, src.byteOffset, src.length / 4);
     for (let y = vy0; y < vy1; y++) {
       const srcRow = (y0 + y) * srcW + x0, dRow = y * cw;
@@ -1012,15 +1089,13 @@ function getPlateCropCanvas(plate, x0, y0, cw, ch) {
   let [r, g, b] = cmykToRgb(plate.color.c, plate.color.m, plate.color.y, plate.color.k);
   if (plate.colorKind === "white" && r > 245 && g > 245 && b > 245) [r, g, b] = [130, 190, 255];
   const rgb = r | (g << 8) | (b << 16); // alpha (ink) filled in per pixel below
-  for (let y = vy0; y < vy1; y++) {
-    const srcRow = (y0 + y) * srcW + x0, dRow = y * cw;
-    for (let x = vx0; x < vx1; x++) {
-      const ink = 255 - plate.fullGray[srcRow + x];
-      out32[dRow + x] = rgb | (ink << 24);
-    }
-  }
-  octx.putImageData(imgData, 0, 0);
-  return out;
+
+  // Hand the worker only the rows it actually needs (a real memcpy, cheap),
+  // not the whole plate - fullGray can be huge, but the per-pixel re-tint
+  // math that's actually slow only ever touches these rows anyway.
+  const sliceRowStart = y0 + vy0, sliceRowCount = vy1 - vy0;
+  const grayRows = plate.fullGray.slice(sliceRowStart * srcW, (sliceRowStart + sliceRowCount) * srcW);
+  return tintCropOnWorker(cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows);
 }
 
 /* ---- deep-zoom crop mode: decide when to switch, keeping the view visually
@@ -1041,6 +1116,19 @@ function currentViewportFileBounds() {
 }
 
 function evaluateCropMode() {
+  // Never run the (potentially expensive, synchronous) crop rebuild while a
+  // drag is actively in progress: switchViewMode() below recenters the view
+  // on the viewport's position at the START of this call, but a real drag
+  // keeps moving the mouse while that rebuild is running, so by the time it
+  // finishes and applies that recentering, the already-queued mousemove
+  // events for the mouse's further travel get applied on top of it - this
+  // is what looked like the view freezing for the rebuild's duration and
+  // then jumping once it caught up, rather than it happening at the start.
+  // scheduleCropEvaluation() is called again on mouseup so the crop bounds
+  // still get evaluated once the drag actually ends. Scrollbar dragging
+  // (below) is a separate drag mechanism with the same risk, so it's
+  // included here too.
+  if (panning || scrollbarHDragging || scrollbarVDragging) return;
   if (!state.hasCappedPlates || !state.plates.length) return;
   const vb = currentViewportFileBounds();
   const viewW = vb.x1 - vb.x0, viewH = vb.y1 - vb.y0;
@@ -1070,10 +1158,19 @@ function evaluateCropMode() {
 // Runs a content rebuild that changes mainCanvas's own size/meaning (entering
 // or leaving crop mode, or re-centering the crop), then restores the same
 // apparent zoom level and screen position so the switch itself is invisible.
-function switchViewMode(rebuildFn) {
+//
+// rebuildFn may be async (rebuildCropContent is, for a safety-capped plate -
+// see its own comment) and may return `false` if it got superseded by a
+// later call before finishing; in that case this skips the pan/scale
+// recompute below entirely, since it would otherwise be computed from
+// mainCanvas's OLD size/content (this call's rebuild never got to update it)
+// and the newer call that superseded it will do its own correct recompute
+// once it finishes.
+async function switchViewMode(rebuildFn) {
   const oldScale = state.scale, oldCropScale = state.cropScale;
   const stageRect = stage.getBoundingClientRect();
-  rebuildFn();
+  const applied = await rebuildFn();
+  if (applied === false) return;
   const canvas = $("mainCanvas");
   // keep scale/cropScale (the real on-screen pixel zoom) constant across the
   // switch - this ratio was previously inverted, which made the view jump to
@@ -1184,6 +1281,13 @@ function applyTransform() {
   const realPixelZoom = state.scale / state.cropScale;
   canvas.classList.toggle("pixelated", realPixelZoom > 1.2);
   drawRulerBars();
+  updateScrollbars();
+  // the very first time the scrollbar tracks actually need a size (going
+  // from fit-to-window, where they're hidden, to any real zoom level), their
+  // getBoundingClientRect() can still report a stale pre-layout size in the
+  // same synchronous tick as the rest of this transform - a follow-up call
+  // on the next frame (once layout has definitely settled) self-corrects it
+  requestAnimationFrame(updateScrollbars);
 }
 
 $("btnFastPreview").addEventListener("click", () => {
@@ -1257,6 +1361,12 @@ stage.addEventListener("wheel", (e) => {
 let panning = false, lastX = 0, lastY = 0;
 stage.addEventListener("mousedown", (e) => {
   if (state.rulerMode) { rulerMouseDown(e); return; }
+  // without this, a drag that strays onto the checklist panel's text (easy
+  // to do on a fast/wide pan) starts the browser's own native text-selection
+  // drag at the same time - the two compete for mousemove events, which
+  // made the view appear to freeze for the rest of that drag and then jump
+  // to catch up once the selection drag ended, instead of panning smoothly
+  e.preventDefault();
   panning = true; lastX = e.clientX; lastY = e.clientY; $("mainCanvas").classList.add("grabbing");
 });
 window.addEventListener("mousemove", (e) => {
@@ -1269,7 +1379,10 @@ window.addEventListener("mousemove", (e) => {
 });
 window.addEventListener("mouseup", () => {
   rulerDragging = false;
+  const wasPanning = panning;
   panning = false; $("mainCanvas").classList.remove("grabbing");
+  // catch up on any crop-mode evaluation that was skipped while panning=true
+  if (wasPanning) scheduleCropEvaluation();
 });
 window.addEventListener("resize", () => { if (state.scale == null) { applyTransform(); } else { drawRulerBars(); } });
 
@@ -1526,6 +1639,173 @@ function drawRulerAxis(ctx, lengthPx, stageRect, otherFixed, dpi, horizontal) {
     }
   }
 }
+
+/* ---- Photoshop-style scroll bars along the canvas edges - a steadier,
+   click-and-drag-anywhere-on-the-track way to navigate a large job than a
+   raw canvas drag, and familiar to anyone coming from Photoshop. Reuses
+   screenToFilePixels (already correct under rotation/mirror/crop) to work
+   out how a drag along the track should move pan, instead of re-deriving
+   separate rotation-aware formulas that could get the same kind of sign/
+   axis mistake unrotateLocal once had. ---- */
+
+// Empirically measures how a change in panX/panY affects the file-pixel
+// position at a fixed screen point (the Jacobian of screenToFilePixels
+// w.r.t. pan), then solves for the pan delta that produces a desired
+// file-space delta - correct under any rotation/mirror without needing a
+// separate formula for each case, since it's derived from the exact same
+// (already-tested) transform used everywhere else.
+function solvePanDeltaForFileDelta(wantedFileDX, wantedFileDY) {
+  const stageRect = stage.getBoundingClientRect();
+  const sx = stageRect.left + stageRect.width / 2, sy = stageRect.top + stageRect.height / 2;
+  const fp0 = screenToFilePixels(sx, sy);
+  // moving panX by +1 is equivalent to sampling 1 screen-px earlier in x
+  // (see screenToCanvasLocal: clx depends on (sx - panX)), likewise for panY
+  const fpPanX = screenToFilePixels(sx - 1, sy);
+  const fpPanY = screenToFilePixels(sx, sy - 1);
+  const dXdPanX = fpPanX.x - fp0.x, dYdPanX = fpPanX.y - fp0.y;
+  const dXdPanY = fpPanY.x - fp0.x, dYdPanY = fpPanY.y - fp0.y;
+  const det = dXdPanX * dYdPanY - dXdPanY * dYdPanX;
+  if (!(Math.abs(det) > 1e-9)) return { dPanX: 0, dPanY: 0 };
+  return {
+    dPanX: (dYdPanY * wantedFileDX - dXdPanY * wantedFileDY) / det,
+    dPanY: (-dYdPanX * wantedFileDX + dXdPanX * wantedFileDY) / det
+  };
+}
+
+// Which native file axis the screen's horizontal (or vertical) direction
+// currently tracks, and where the view currently sits along it - same probe
+// technique drawRulerAxis already uses, since rotation can swap this (a
+// 90/270-rotated job's native Y axis runs left-right on screen, not its
+// native X axis), and either rotation direction or mirroring can also flip
+// which way is "increasing". Deriving this by hand per rotation/mirror case
+// is exactly what caused the earlier swapped-90/270 bug, so it's measured
+// here the same way instead of assumed.
+function screenAxisInfo(stageRect, horizontal) {
+  const ref = state.plates[0];
+  const a = horizontal
+    ? screenToFilePixels(stageRect.left, stageRect.top + stageRect.height / 2)
+    : screenToFilePixels(stageRect.left + stageRect.width / 2, stageRect.top);
+  const b = horizontal
+    ? screenToFilePixels(stageRect.left + stageRect.width, stageRect.top + stageRect.height / 2)
+    : screenToFilePixels(stageRect.left + stageRect.width / 2, stageRect.top + stageRect.height);
+  const useX = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y);
+  const av = useX ? a.x : a.y, bv = useX ? b.x : b.y;
+  return {
+    useX, docExtent: useX ? ref.width : ref.height,
+    viewMin: Math.min(av, bv), viewMax: Math.max(av, bv),
+    increasingTowardB: bv >= av // does screen-right/-down move to HIGHER native coordinates?
+  };
+}
+
+function updateScrollbars() {
+  const trackH = $("scrollbarTrackH"), trackV = $("scrollbarTrackV");
+  const thumbH = $("scrollbarThumbH"), thumbV = $("scrollbarThumbV");
+  if (!state.plates.length) { trackH.classList.add("hidden"); trackV.classList.add("hidden"); return; }
+  const stageRect = stage.getBoundingClientRect();
+
+  const h = screenAxisInfo(stageRect, true);
+  const viewExtentH = h.viewMax - h.viewMin;
+  const trackWpx = trackH.getBoundingClientRect().width;
+  const visFracX = clamp(viewExtentH / h.docExtent, 0, 1);
+  const fitsX = visFracX >= 0.999;
+  trackH.classList.toggle("hidden", fitsX);
+  if (!fitsX && trackWpx > 0) {
+    const thumbWpx = Math.max(20, visFracX * trackWpx);
+    const scrollableFile = Math.max(1, h.docExtent - viewExtentH);
+    const posFracX = clamp(h.viewMin / scrollableFile, 0, 1);
+    thumbH.style.width = thumbWpx + "px";
+    thumbH.style.left = (posFracX * (trackWpx - thumbWpx)) + "px";
+  }
+
+  const v = screenAxisInfo(stageRect, false);
+  const viewExtentV = v.viewMax - v.viewMin;
+  const trackHpx = trackV.getBoundingClientRect().height;
+  const visFracY = clamp(viewExtentV / v.docExtent, 0, 1);
+  const fitsY = visFracY >= 0.999;
+  trackV.classList.toggle("hidden", fitsY);
+  if (!fitsY && trackHpx > 0) {
+    const thumbHpx = Math.max(20, visFracY * trackHpx);
+    const scrollableFile = Math.max(1, v.docExtent - viewExtentV);
+    const posFracY = clamp(v.viewMin / scrollableFile, 0, 1);
+    thumbV.style.height = thumbHpx + "px";
+    thumbV.style.top = (posFracY * (trackHpx - thumbHpx)) + "px";
+  }
+}
+
+// dragging the thumb pans by the exact distance it moved along the track;
+// clicking the bare track (not the thumb) jumps toward that point, same
+// convention as a native scrollbar. Both route the desired on-screen
+// movement through solvePanDeltaForFileDelta, aimed at whichever file axis
+// (and direction) screenAxisInfo says is actually screen-horizontal/
+// -vertical right now, rather than assuming it's always X for the bottom
+// bar and Y for the side one.
+let scrollbarHDragging = false, scrollbarVDragging = false, scrollbarLastPos = 0;
+function scrollbarPanAlong(axisInfo, wantedDelta) {
+  const signed = axisInfo.increasingTowardB ? wantedDelta : -wantedDelta;
+  const { dPanX, dPanY } = axisInfo.useX
+    ? solvePanDeltaForFileDelta(signed, 0)
+    : solvePanDeltaForFileDelta(0, signed);
+  state.panX += dPanX; state.panY += dPanY;
+  applyTransform();
+  scheduleCropEvaluation();
+}
+$("scrollbarThumbH").addEventListener("mousedown", (e) => {
+  e.preventDefault(); e.stopPropagation();
+  scrollbarHDragging = true; scrollbarLastPos = e.clientX;
+  $("scrollbarThumbH").classList.add("active");
+});
+$("scrollbarThumbV").addEventListener("mousedown", (e) => {
+  e.preventDefault(); e.stopPropagation();
+  scrollbarVDragging = true; scrollbarLastPos = e.clientY;
+  $("scrollbarThumbV").classList.add("active");
+});
+$("scrollbarTrackH").addEventListener("mousedown", (e) => {
+  if (e.target !== e.currentTarget || !state.plates.length) return; // the thumb's own handler covers itself
+  e.preventDefault();
+  const stageRect = stage.getBoundingClientRect();
+  const h = screenAxisInfo(stageRect, true);
+  const trackRect = e.currentTarget.getBoundingClientRect();
+  const clickFrac = (e.clientX - trackRect.left) / trackRect.width;
+  const clickFileX = clickFrac * h.docExtent;
+  const curCenter = (h.viewMin + h.viewMax) / 2;
+  scrollbarPanAlong(h, clickFileX - curCenter);
+});
+$("scrollbarTrackV").addEventListener("mousedown", (e) => {
+  if (e.target !== e.currentTarget || !state.plates.length) return;
+  e.preventDefault();
+  const stageRect = stage.getBoundingClientRect();
+  const v = screenAxisInfo(stageRect, false);
+  const trackRect = e.currentTarget.getBoundingClientRect();
+  const clickFrac = (e.clientY - trackRect.top) / trackRect.height;
+  const clickFileY = clickFrac * v.docExtent;
+  const curCenter = (v.viewMin + v.viewMax) / 2;
+  scrollbarPanAlong(v, clickFileY - curCenter);
+});
+window.addEventListener("mousemove", (e) => {
+  if (!scrollbarHDragging && !scrollbarVDragging) return;
+  if (!state.plates.length) return;
+  const stageRect = stage.getBoundingClientRect();
+  if (scrollbarHDragging) {
+    const h = screenAxisInfo(stageRect, true);
+    const trackWpx = $("scrollbarTrackH").getBoundingClientRect().width;
+    const deltaTrackPx = e.clientX - scrollbarLastPos;
+    scrollbarLastPos = e.clientX;
+    scrollbarPanAlong(h, deltaTrackPx * (h.docExtent / trackWpx));
+  } else {
+    const v = screenAxisInfo(stageRect, false);
+    const trackHpx = $("scrollbarTrackV").getBoundingClientRect().height;
+    const deltaTrackPx = e.clientY - scrollbarLastPos;
+    scrollbarLastPos = e.clientY;
+    scrollbarPanAlong(v, deltaTrackPx * (v.docExtent / trackHpx));
+  }
+});
+window.addEventListener("mouseup", () => {
+  if (!scrollbarHDragging && !scrollbarVDragging) return;
+  scrollbarHDragging = false; scrollbarVDragging = false;
+  $("scrollbarThumbH").classList.remove("active");
+  $("scrollbarThumbV").classList.remove("active");
+  scheduleCropEvaluation(); // catch up on anything skipped while dragging
+});
 
 $("rulerUnitBtn").addEventListener("click", () => {
   state.rulerUnit = state.rulerUnit === "mm" ? "in" : "mm";
@@ -1981,6 +2261,7 @@ function updateProofResizeHandle() {
 
 let proofResizing = false;
 $("proofResizeHandle").addEventListener("mousedown", (e) => {
+  e.preventDefault(); // same stray-text-selection issue as the main canvas drag
   e.stopPropagation(); // don't also start a whole-proof move drag
   proofResizing = true;
 });
@@ -2022,6 +2303,7 @@ $("compareCanvas").addEventListener("click", () => {
 let compareViewDragging = false, compareViewMoved = false, compareViewLastX = 0, compareViewLastY = 0;
 $("compareCanvas").addEventListener("mousedown", (e) => {
   if (state.compare.positioning) return; // the proof-drag listener below handles this case
+  e.preventDefault(); // same stray-text-selection issue as the main canvas drag
   compareViewDragging = true;
   compareViewMoved = false;
   compareViewLastX = e.clientX; compareViewLastY = e.clientY;
@@ -2147,6 +2429,7 @@ $("btnFitProof").addEventListener("click", () => {
 let proofDragging = false, proofLastX = 0, proofLastY = 0;
 $("compareCanvas").addEventListener("mousedown", (e) => {
   if (!state.compare.positioning) return;
+  e.preventDefault(); // same stray-text-selection issue as the main canvas drag
   proofDragging = true;
   proofLastX = e.clientX; proofLastY = e.clientY;
 });
