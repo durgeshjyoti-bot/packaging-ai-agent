@@ -217,7 +217,12 @@ input[type="text"], input[type="number"] {
 }
 .layer-item .lname { flex: 1; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .layer-item input[type="checkbox"] { flex: 0 0 auto; }
-.layer-item .swatch { width: 16px; height: 16px; border-radius: 3px; flex: 0 0 auto; border: 1px solid rgba(0,0,0,.4); }
+.layer-item .swatch { width: 16px; height: 16px; border-radius: 3px; flex: 0 0 auto; border: 1px solid rgba(0,0,0,.4); cursor: pointer; }
+/* Ctrl/Cmd+click a swatch to load that plate's ink as a marching-ants
+   selection on the canvas (see #selectionOverlayCanvas) - same convention as
+   Cmd+clicking a channel thumbnail in Photoshop. This ring just marks which
+   plate is currently loaded. */
+.layer-item .swatch.selected { box-shadow: 0 0 0 2px var(--panel-2), 0 0 0 4px var(--accent); }
 .layer-item .solo-btn {
   flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border-radius: 50%;
   display: flex; align-items: center; justify-content: center; font-size: 10px;
@@ -284,6 +289,14 @@ input[type="text"], input[type="number"] {
 .density-marker::before { left: 50%; top: -7px; width: 1px; height: 6px; transform: translateX(-50%); }
 .density-marker::after { left: 50%; bottom: -7px; width: 1px; height: 6px; transform: translateX(-50%); }
 .density-marker.visible { display: block; }
+/* Photoshop-style "load as selection" marching ants: a Ctrl/Cmd+click on a
+   plate's swatch traces the boundary of that plate's actual ink (not its
+   bounding box), rendered here as two alternating-phase bitmaps swapped on a
+   timer (see updateSelectionOverlay() in app.js) - purely visual, so it must
+   never intercept clicks/drags meant for mainCanvas underneath it. */
+#selectionOverlayCanvas {
+  position: absolute; left: 0; top: 0; pointer-events: none; cursor: default; display: none;
+}
 #rulerSvg {
   position: absolute; inset: 0; width: 100%; height: 100%;
   pointer-events: none; display: none;

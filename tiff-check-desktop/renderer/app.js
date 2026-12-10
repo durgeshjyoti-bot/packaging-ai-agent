@@ -34,7 +34,8 @@ const state = {
   cropOrigin: { x: 0, y: 0 },
   cropScale: 1, // real file pixels per mainCanvas pixel (whole-file mode recomputes this each build)
   cropBounds: null, // {x0,y0,x1,y1} the current crop covers, in real file pixels
-  hasCappedPlates: false
+  hasCappedPlates: false,
+  selectionPlateId: null // Ctrl/Cmd+click a plate's swatch to load its ink as a selection - see updateSelectionOverlay()
 };
 
 const FALLBACK_PALETTE = ["#808080", "#ff8c00", "#8a2be2", "#8b4513", "#20b2aa", "#dc143c", "#2e8b57", "#4169e1"];
@@ -803,6 +804,8 @@ function enterViewer() {
   state.cropBounds = null;
   state.cropOrigin = { x: 0, y: 0 };
   state.cropScale = 1;
+  state.selectionPlateId = null;
+  updateSelectionOverlay();
   loadChecklistState();
   flushPendingApprovalsNow();
   recomposite();
@@ -826,7 +829,7 @@ function renderLayerList() {
       <span class="drag-handle">⠿</span>
       <span class="seq">${i + 1}</span>
       <input type="checkbox" ${plate.visible ? "checked" : ""}>
-      <span class="swatch" style="background:${cmykHex(plate.color)}"></span>
+      <span class="swatch${state.selectionPlateId === id ? " selected" : ""}" style="background:${cmykHex(plate.color)}" title="Ctrl/Cmd+click: load this plate's ink as a selection outline"></span>
       <span class="lname" title="${plate.name}">${plate.name}</span>
       <button class="solo-btn" title="Solo this plate">◎</button>
     `;
@@ -838,6 +841,13 @@ function renderLayerList() {
       e.stopPropagation();
       state.plates.forEach(p => p.visible = (p.id === id));
       renderLayerList(); recomposite();
+    });
+    row.querySelector(".swatch").addEventListener("click", (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.stopPropagation();
+      state.selectionPlateId = state.selectionPlateId === id ? null : id;
+      renderLayerList();
+      updateSelectionOverlay();
     });
     row.addEventListener("dragstart", () => row.classList.add("dragging"));
     row.addEventListener("dragend", () => { row.classList.remove("dragging"); persistOrderFromDom(); });
@@ -912,6 +922,7 @@ async function recomposite() {
     rebuildWholeFileContent();
   }
   applyTransform();
+  if (state.selectionPlateId) updateSelectionOverlay();
 }
 
 // Builds the whole-file (capped-resolution) composite as a standalone
@@ -1036,10 +1047,12 @@ const cropWorker = new Worker("crop-worker.js");
 let cropWorkerNextJobId = 1;
 const cropWorkerPending = new Map();
 cropWorker.onmessage = (e) => {
-  const { jobId, bitmap } = e.data;
+  const { jobId, bitmap, bitmapA, bitmapB } = e.data;
   const pending = cropWorkerPending.get(jobId);
   cropWorkerPending.delete(jobId);
-  if (pending) pending.resolve(bitmap);
+  if (!pending) return;
+  if (bitmapA) pending.resolve({ bitmapA, bitmapB });
+  else pending.resolve(bitmap);
 };
 function tintCropOnWorker(cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows) {
   return new Promise((resolve) => {
@@ -1050,6 +1063,78 @@ function tintCropOnWorker(cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows) {
       [grayRows.buffer]
     );
   });
+}
+
+// Boundary of a plate's actual ink, for the "load as selection" overlay
+// below - see buildEdgeBitmaps() in crop-worker.js. Takes an already-built
+// ImageBitmap (transferable, zero-copy) so the worker does the rotation draw
+// and the alpha-channel readback, not the main thread.
+function computeSelectionEdgeBitmaps(bitmap, rotation, threshold) {
+  return new Promise((resolve) => {
+    const jobId = cropWorkerNextJobId++;
+    cropWorkerPending.set(jobId, { resolve });
+    cropWorker.postMessage(
+      { jobId, type: "edge", bitmap, rotation, threshold },
+      [bitmap]
+    );
+  });
+}
+
+// Photoshop-style "load channel as selection": Ctrl/Cmd+clicking a plate's
+// swatch (see renderLayerList()) traces the boundary of that plate's actual
+// ink and shows it as an animated marching-ants outline on top of the
+// canvas - not just a bounding box, the real contour of where that
+// color/separation prints, exactly like Cmd+clicking a channel thumbnail in
+// Photoshop's Channels panel.
+//
+// Reuses whatever canvas/bitmap the real composite is already built from
+// (plate.workLayerCanvas in whole-file mode, the same getPlateCropCanvas()
+// call rebuildCropContent() uses in deep-zoom crop mode) so the outline is
+// automatically pixel-for-pixel aligned with what's on screen - no separate
+// coordinate math to get wrong. Rotation and the alpha-channel readback
+// happen inside the worker (see buildEdgeBitmaps() in crop-worker.js), not
+// here, so this never does a synchronous getImageData() on a huge canvas on
+// the main thread. selectionUpdateToken guards against two overlapping calls
+// (e.g. the user flips plates again before the worker round-trip for the
+// first one lands) the same way viewRebuildGeneration guards the main
+// content rebuilds.
+let selectionUpdateToken = 0;
+let selectionAnimTimer = null;
+async function updateSelectionOverlay() {
+  const overlay = $("selectionOverlayCanvas");
+  const myToken = ++selectionUpdateToken;
+  clearInterval(selectionAnimTimer);
+  selectionAnimTimer = null;
+
+  const plate = state.selectionPlateId ? plateById(state.selectionPlateId) : null;
+  if (!plate) { overlay.style.display = "none"; return; }
+
+  let src;
+  if (state.cropMode) {
+    const { x0, y0, x1, y1 } = state.cropBounds;
+    src = await getPlateCropCanvas(plate, x0, y0, x1 - x0, y1 - y0);
+  } else {
+    src = plate.workLayerCanvas;
+  }
+  if (myToken !== selectionUpdateToken) return; // superseded mid-flight
+
+  const bitmap = await createImageBitmap(src);
+  if (myToken !== selectionUpdateToken) { bitmap.close(); return; }
+
+  const { bitmapA, bitmapB } = await computeSelectionEdgeBitmaps(bitmap, state.rotation, 10);
+  if (myToken !== selectionUpdateToken) return; // superseded while awaiting the worker
+
+  const w = bitmapA.width, h = bitmapA.height;
+  overlay.width = w; overlay.height = h;
+  const octx = overlay.getContext("2d");
+  let showingA = true;
+  octx.drawImage(bitmapA, 0, 0);
+  overlay.style.display = "block";
+  selectionAnimTimer = setInterval(() => {
+    showingA = !showingA;
+    octx.clearRect(0, 0, w, h);
+    octx.drawImage(showingA ? bitmapA : bitmapB, 0, 0);
+  }, 200);
 }
 
 // Async only because the (!isComposite) branch below offloads its work to a
@@ -1180,6 +1265,7 @@ async function switchViewMode(rebuildFn) {
   state.panX = stageRect.width / 2 - (canvas.width / 2) * state.scale;
   state.panY = stageRect.height / 2 - (canvas.height / 2) * state.scale;
   applyTransform();
+  if (state.selectionPlateId) updateSelectionOverlay();
 }
 
 /* Rebuilds the composite at each plate's native resolution — used only for
@@ -1273,8 +1359,15 @@ function applyTransform() {
   }
   const sx = state.mirrored ? -state.scale : state.scale;
   const extraX = state.mirrored ? canvas.width * state.scale : 0;
-  canvas.style.transform = `translate(${state.panX + extraX}px, ${state.panY}px) scale(${sx}, ${state.scale})`;
+  const transform = `translate(${state.panX + extraX}px, ${state.panY}px) scale(${sx}, ${state.scale})`;
+  canvas.style.transform = transform;
   canvas.style.transformOrigin = "0 0";
+  // the selection overlay (see updateSelectionOverlay()) is pixel-for-pixel
+  // aligned with mainCanvas's own content, so it only ever needs this same
+  // CSS transform copied over - never its own pan/zoom/mirror math
+  const overlay = $("selectionOverlayCanvas");
+  overlay.style.transform = transform;
+  overlay.style.transformOrigin = "0 0";
   $("zoomLabel").textContent = Math.round(state.scale * 100) + "%";
   // past real-pixel size, show crisp hard edges instead of smoothed/blurred
   // interpolation - "100%" here means exactly 1 screen px per real file px
