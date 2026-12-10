@@ -943,6 +943,18 @@ function buildWholeFileComposite() {
 }
 
 function rebuildWholeFileContent() {
+  // Bumping the shared generation counter here (even though this function
+  // itself is synchronous and so can never be the STALE side of a race) is
+  // what lets a concurrently in-flight, awaited rebuildCropContent() call
+  // (see below) discover - once its worker round-trip finally resolves -
+  // that a whole-file switch already landed in the meantime and it must
+  // discard its own now-stale result instead of clobbering this one. Without
+  // this, that crop rebuild would finish, overwrite mainCanvas with outdated
+  // crop pixels, flip state.cropMode back to true, and recompute scale/pan
+  // from a mix of its own new cropScale and this call's now-superseded old
+  // scale - which looked exactly like the view freezing mid-drag/zoom and
+  // then snapping to a wrong, unrelated zoom level once it "caught up".
+  viewRebuildGeneration++;
   const { canvas: rotated, preRotW } = buildWholeFileComposite();
   const canvas = $("mainCanvas");
   // resizing a canvas forces a full reallocation+clear even when the value
@@ -962,14 +974,17 @@ function rebuildWholeFileContent() {
 // [x0,x1)x[y0,y1) region (real file pixels) - this is what lets a file too
 // large for one safe canvas still be inspected pixel-for-pixel once zoomed
 // in close enough that the region itself fits safely.
-// Bumped on every rebuildCropContent call and captured at its start; if a
-// later call starts (and finishes) before an earlier one's awaited worker
-// job comes back, the earlier one's result is now stale (the user panned
-// further, or toggled something else, before it finished) and must be
-// dropped instead of clobbering the newer view with an outdated region.
-let cropRebuildGeneration = 0;
+// Shared with rebuildWholeFileContent() above via viewRebuildGeneration:
+// bumped at the start of either rebuild path and captured here at this
+// call's start; if that shared counter has moved on by the time this call's
+// awaited worker job comes back - because a newer crop rebuild OR a
+// whole-file switch ran to completion first - this result is stale (the
+// user panned further, zoomed out past the crop threshold, or toggled
+// something else, before this finished) and must be dropped instead of
+// clobbering the newer view.
+let viewRebuildGeneration = 0;
 async function rebuildCropContent(x0, y0, x1, y1) {
-  const myGeneration = ++cropRebuildGeneration;
+  const myGeneration = ++viewRebuildGeneration;
   const cw = x1 - x0, ch = y1 - y0;
   const tmp = document.createElement("canvas");
   tmp.width = cw; tmp.height = ch;
@@ -980,7 +995,7 @@ async function rebuildCropContent(x0, y0, x1, y1) {
     const plate = plateById(id);
     if (!plate.visible) continue;
     const cropCanvas = await getPlateCropCanvas(plate, x0, y0, cw, ch);
-    if (myGeneration !== cropRebuildGeneration) return false; // superseded mid-flight
+    if (myGeneration !== viewRebuildGeneration) return false; // superseded mid-flight
     ctx.globalCompositeOperation = plate.isComposite ? "source-over" : "multiply";
     ctx.drawImage(cropCanvas, 0, 0);
   }
