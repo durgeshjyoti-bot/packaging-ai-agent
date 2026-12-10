@@ -297,6 +297,12 @@ input[type="text"], input[type="number"] {
 #selectionOverlayCanvas {
   position: absolute; left: 0; top: 0; pointer-events: none; cursor: default; display: none;
 }
+/* Trapping-check risk overlay (see runTrapCheck() in app.js) - a static
+   (non-animated) highlight, drawn the same way as the selection overlay
+   above and transform-synced alongside it in applyTransform(). */
+#trapOverlayCanvas {
+  position: absolute; left: 0; top: 0; pointer-events: none; cursor: default; display: none;
+}
 #rulerSvg {
   position: absolute; inset: 0; width: 100%; height: 100%;
   pointer-events: none; display: none;
@@ -347,6 +353,19 @@ input[type="text"], input[type="number"] {
 .cl-item input[type="checkbox"] { margin-top: 2px; flex: 0 0 auto; }
 .cl-item .cl-text { flex: 1; font-size: 12px; }
 .cl-item.checked .cl-text { color: var(--ok); text-decoration: line-through; text-decoration-color: var(--border); }
+
+.trap-section #btnCheckTrapping { margin-top: 2px; }
+.trap-results { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; max-height: 220px; overflow-y: auto; }
+.trap-pair-row {
+  display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 4px;
+  background: var(--panel-2); border: 1px solid var(--border); cursor: pointer; font-size: 11.5px;
+}
+.trap-pair-row:hover { border-color: var(--accent); }
+.trap-pair-row.active { border-color: var(--danger); background: rgba(226,87,76,.14); }
+.trap-pair-row .trap-swatches { display: flex; gap: 2px; flex: 0 0 auto; }
+.trap-pair-row .trap-swatch { width: 10px; height: 10px; border-radius: 2px; border: 1px solid rgba(0,0,0,.4); }
+.trap-pair-row .trap-names { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trap-pair-row .trap-count { color: var(--danger); font-variant-numeric: tabular-nums; font-weight: 600; }
 .cl-item .cl-note {
   width: 100%; margin-top: 4px; font-size: 11px; background: var(--panel-2);
   border: 1px solid var(--border); border-radius: 3px; padding: 3px 5px; color: var(--text);

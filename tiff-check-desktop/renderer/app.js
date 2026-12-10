@@ -35,7 +35,8 @@ const state = {
   cropScale: 1, // real file pixels per mainCanvas pixel (whole-file mode recomputes this each build)
   cropBounds: null, // {x0,y0,x1,y1} the current crop covers, in real file pixels
   hasCappedPlates: false,
-  selectionPlateId: null // Ctrl/Cmd+click a plate's swatch to load its ink as a selection - see updateSelectionOverlay()
+  selectionPlateId: null, // Ctrl/Cmd+click a plate's swatch to load its ink as a selection - see updateSelectionOverlay()
+  trapResults: [] // [{idA, idB, riskCount}], sorted worst-first - see runTrapCheck()
 };
 
 const FALLBACK_PALETTE = ["#808080", "#ff8c00", "#8a2be2", "#8b4513", "#20b2aa", "#dc143c", "#2e8b57", "#4169e1"];
@@ -806,6 +807,7 @@ function enterViewer() {
   state.cropScale = 1;
   state.selectionPlateId = null;
   updateSelectionOverlay();
+  resetTrapCheck();
   loadChecklistState();
   flushPendingApprovalsNow();
   recomposite();
@@ -1047,11 +1049,12 @@ const cropWorker = new Worker("crop-worker.js");
 let cropWorkerNextJobId = 1;
 const cropWorkerPending = new Map();
 cropWorker.onmessage = (e) => {
-  const { jobId, bitmap, bitmapA, bitmapB } = e.data;
+  const { jobId, bitmap, bitmapA, bitmapB, pairs, overviewBitmap } = e.data;
   const pending = cropWorkerPending.get(jobId);
   cropWorkerPending.delete(jobId);
   if (!pending) return;
-  if (bitmapA) pending.resolve({ bitmapA, bitmapB });
+  if (pairs) pending.resolve({ pairs, overviewBitmap });
+  else if (bitmapA) pending.resolve({ bitmapA, bitmapB });
   else pending.resolve(bitmap);
 };
 function tintCropOnWorker(cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows) {
@@ -1077,6 +1080,26 @@ function computeSelectionEdgeBitmaps(bitmap, rotation, threshold) {
       { jobId, type: "edge", bitmap, rotation, threshold },
       [bitmap]
     );
+  });
+}
+
+// Trapping check - see analyzeTrapping()/boxDilate() in crop-worker.js and
+// runTrapCheck() below for the full picture.
+function computeTrapAnalysis(w, h, ids, bitmaps, toleranceMm, refDpi, refDownsampleRatio) {
+  return new Promise((resolve) => {
+    const jobId = cropWorkerNextJobId++;
+    cropWorkerPending.set(jobId, { resolve });
+    cropWorker.postMessage(
+      { jobId, type: "trap-analyze", w, h, ids, bitmaps, toleranceMm, refDpi, refDownsampleRatio },
+      bitmaps
+    );
+  });
+}
+function computeTrapPairHighlight(idA, idB) {
+  return new Promise((resolve) => {
+    const jobId = cropWorkerNextJobId++;
+    cropWorkerPending.set(jobId, { resolve });
+    cropWorker.postMessage({ jobId, type: "trap-pair", idA, idB });
   });
 }
 
@@ -1136,6 +1159,158 @@ async function updateSelectionOverlay() {
     octx.drawImage(showingA ? bitmapA : bitmapB, 0, 0);
   }, 200);
 }
+
+/* ---- Trapping check ----
+   Finds plate pairs whose ink comes close to touching without ever actually
+   overlapping - a corridor of bare substrate that real press misregistration
+   can turn into a visible gap or color fringe at the seam. See
+   analyzeTrapping()/boxDilate() in crop-worker.js for the actual algorithm;
+   this is the main-thread side: building per-plate bitmaps to hand the
+   worker, and showing back whatever it finds. */
+const TRAP_TOLERANCE_MM = 0.25; // default trap/registration tolerance - the one number to tune if a job needs a tighter or looser check
+const TRAP_ANALYSIS_MAX_PIXELS = 16_000_000; // keeps a huge job's check bounded in time/memory, at a modest precision cost
+const TRAP_MAX_PLATES = 30; // the pairwise bitmask math below needs plate count to fit well under 32 bits
+
+// The analysis itself runs once, in whole-file (unrotated) pixel space -
+// recoloring, reordering, toggling visibility, rotating or zooming never
+// change which pixels have ink, so a result stays valid for the lifetime of
+// the loaded job and never needs recomputing on its own. Only the ON-SCREEN
+// overlay needs rotation/crop-mode awareness: mainCanvas bakes rotation into
+// its own pixel content in whole-file mode (see rebuildWholeFileContent())
+// and holds something else entirely in deep-zoom crop mode, but this
+// overlay is always built unrotated - so it's only drawn when the view is
+// back in plain whole-file orientation, via refreshTrapOverlayVisibility()
+// (hooked into applyTransform(), which runs on every pan/zoom/rotate/mode
+// change already).
+let trapOverviewBitmap = null;
+let trapActivePairBitmap = null;
+let trapActivePairKey = null; // "idA|idB" of the pair shown alone, or null for the combined overview
+let trapCommonW = 0, trapCommonH = 0; // whole-file composite size these bitmaps represent, for upscaling + overlay sizing
+let trapRunToken = 0;
+let trapPairHighlightToken = 0;
+
+function resetTrapCheck() {
+  trapRunToken++; // invalidate any run still in flight
+  if (trapOverviewBitmap) trapOverviewBitmap.close();
+  if (trapActivePairBitmap) trapActivePairBitmap.close();
+  trapOverviewBitmap = null;
+  trapActivePairBitmap = null;
+  trapActivePairKey = null;
+  trapCommonW = 0; trapCommonH = 0;
+  state.trapResults = [];
+  $("trapStatus").textContent = "Not run yet.";
+  $("trapResults").innerHTML = "";
+  refreshTrapOverlayVisibility();
+}
+
+function drawTrapBitmap(bitmap) {
+  const overlay = $("trapOverlayCanvas");
+  if (!bitmap || state.cropMode || state.rotation !== 0) { overlay.style.display = "none"; return; }
+  overlay.width = trapCommonW; overlay.height = trapCommonH;
+  overlay.getContext("2d").drawImage(bitmap, 0, 0, trapCommonW, trapCommonH); // upscales if the analysis ran downsampled
+  overlay.style.display = "block";
+}
+function refreshTrapOverlayVisibility() {
+  drawTrapBitmap(trapActivePairKey ? trapActivePairBitmap : trapOverviewBitmap);
+}
+
+async function runTrapCheck() {
+  const myToken = ++trapRunToken;
+  const statusEl = $("trapStatus"), btn = $("btnCheckTrapping");
+  if (trapOverviewBitmap) trapOverviewBitmap.close();
+  if (trapActivePairBitmap) trapActivePairBitmap.close();
+  trapOverviewBitmap = null; trapActivePairBitmap = null; trapActivePairKey = null;
+  state.trapResults = [];
+  $("trapResults").innerHTML = "";
+  refreshTrapOverlayVisibility();
+
+  let eligible = state.plates.filter(p => !p.isComposite && p.colorKind !== "varnish");
+  if (eligible.length < 2) {
+    statusEl.textContent = "Needs at least two color plates to check.";
+    return;
+  }
+  if (eligible.length > TRAP_MAX_PLATES) eligible = eligible.slice(0, TRAP_MAX_PLATES);
+
+  statusEl.textContent = "Checking…";
+  btn.disabled = true;
+  try {
+    const commonW = Math.max(...eligible.map(p => p.workLayerCanvas.width));
+    const commonH = Math.max(...eligible.map(p => p.workLayerCanvas.height));
+    const analysisScale = Math.min(1, Math.sqrt(TRAP_ANALYSIS_MAX_PIXELS / (commonW * commonH)));
+    const w = Math.max(1, Math.round(commonW * analysisScale));
+    const h = Math.max(1, Math.round(commonH * analysisScale));
+
+    const bitmaps = [];
+    for (const plate of eligible) {
+      const c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      const dw = Math.round(plate.workLayerCanvas.width * analysisScale);
+      const dh = Math.round(plate.workLayerCanvas.height * analysisScale);
+      c.getContext("2d").drawImage(plate.workLayerCanvas, 0, 0, dw, dh);
+      bitmaps.push(await createImageBitmap(c));
+    }
+    if (myToken !== trapRunToken) { bitmaps.forEach(b => b.close()); return; }
+
+    const ref = eligible[0];
+    const refDownsampleRatio = (ref.workLayerCanvas.width / ref.width) * analysisScale;
+    const refDpi = ref.dpi || 300;
+
+    const { pairs, overviewBitmap } = await computeTrapAnalysis(
+      w, h, eligible.map(p => p.id), bitmaps, TRAP_TOLERANCE_MM, refDpi, refDownsampleRatio
+    );
+    if (myToken !== trapRunToken) { overviewBitmap.close(); return; }
+
+    trapCommonW = commonW; trapCommonH = commonH;
+    trapOverviewBitmap = overviewBitmap;
+    state.trapResults = pairs.sort((a, b) => b.riskCount - a.riskCount);
+    renderTrapResults();
+    refreshTrapOverlayVisibility();
+    statusEl.textContent = state.trapResults.length
+      ? `${state.trapResults.length} plate pair${state.trapResults.length === 1 ? "" : "s"} with a trapping risk.`
+      : "No trapping risk found.";
+  } finally {
+    if (myToken === trapRunToken) btn.disabled = false;
+  }
+}
+
+function renderTrapResults() {
+  const resultsEl = $("trapResults");
+  resultsEl.innerHTML = "";
+  for (const { idA, idB, riskCount } of state.trapResults) {
+    const plateA = plateById(idA), plateB = plateById(idB);
+    if (!plateA || !plateB) continue;
+    const key = idA + "|" + idB;
+    const row = document.createElement("div");
+    row.className = "trap-pair-row" + (trapActivePairKey === key ? " active" : "");
+    row.innerHTML = `
+      <span class="trap-swatches">
+        <span class="trap-swatch" style="background:${cmykHex(plateA.color)}"></span>
+        <span class="trap-swatch" style="background:${cmykHex(plateB.color)}"></span>
+      </span>
+      <span class="trap-names" title="${plateA.name} / ${plateB.name}">${plateA.name} / ${plateB.name}</span>
+      <span class="trap-count">${riskCount}</span>
+    `;
+    row.addEventListener("click", async () => {
+      if (trapActivePairKey === key) {
+        trapActivePairKey = null;
+        renderTrapResults();
+        refreshTrapOverlayVisibility();
+        return;
+      }
+      trapActivePairKey = key;
+      renderTrapResults();
+      const myToken = ++trapPairHighlightToken;
+      const bitmap = await computeTrapPairHighlight(idA, idB);
+      if (myToken !== trapPairHighlightToken) { if (bitmap) bitmap.close(); return; }
+      if (trapActivePairBitmap) trapActivePairBitmap.close();
+      trapActivePairBitmap = bitmap; // null if the worker's cache no longer matches this job - falls back to hidden
+      refreshTrapOverlayVisibility();
+    });
+    resultsEl.appendChild(row);
+  }
+}
+
+$("btnCheckTrapping").addEventListener("click", runTrapCheck);
 
 // Async only because the (!isComposite) branch below offloads its work to a
 // worker and awaits the result - the other two branches are already
@@ -1368,6 +1543,13 @@ function applyTransform() {
   const overlay = $("selectionOverlayCanvas");
   overlay.style.transform = transform;
   overlay.style.transformOrigin = "0 0";
+  // same deal for the trapping-check overlay, which is only ever shown (see
+  // refreshTrapOverlayVisibility()) when it's known to share mainCanvas's
+  // current size - whole-file mode, unrotated
+  const trapOverlay = $("trapOverlayCanvas");
+  trapOverlay.style.transform = transform;
+  trapOverlay.style.transformOrigin = "0 0";
+  refreshTrapOverlayVisibility();
   $("zoomLabel").textContent = Math.round(state.scale * 100) + "%";
   // past real-pixel size, show crisp hard edges instead of smoothed/blurred
   // interpolation - "100%" here means exactly 1 screen px per real file px
