@@ -80,6 +80,8 @@
       <canvas id="rulerLeftCanvas" class="ruler-bar ruler-bar-left"></canvas>
       <div class="canvas-stage" id="canvasStage">
         <canvas id="mainCanvas"></canvas>
+        <canvas id="selectionOverlayCanvas"></canvas>
+        <canvas id="trapOverlayCanvas"></canvas>
         <svg id="rulerSvg"></svg>
         <div id="densityMarker" class="density-marker"></div>
         <div id="pixelReadout" class="pixel-readout"></div>
@@ -101,6 +103,14 @@
           <input type="checkbox" id="vegLogoCheck">
           <span>Veg / Non-veg logo correct &amp; registered</span>
         </label>
+      </div>
+      <div class="cl-section trap-section">
+        <div class="cl-row-head">
+          <label class="cl-label">Trapping Check</label>
+        </div>
+        <button id="btnCheckTrapping" style="width:100%;" title="Finds places where two different-colored plates touch edge-to-edge with no overlap - a gap that would show bare substrate under real-world press misregistration">Check Trapping</button>
+        <div class="meta" id="trapStatus">Not run yet.</div>
+        <div class="meta" style="margin-top:4px;">Ctrl/Cmd+click a plate's swatch above to see whether that plate specifically is trapped.</div>
       </div>
       <button class="primary" id="btnSaveReport" style="width:100%;margin-top:8px;">Save QC Report</button>
       <div class="cl-section" style="margin-top:18px;">
