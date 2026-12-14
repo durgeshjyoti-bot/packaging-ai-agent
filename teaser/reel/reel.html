@@ -1,0 +1,724 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>PrepressMonk reel</title>
+<script src="timeline.js"></script>
+<style>
+@font-face{font-family:M;src:url(../fonts/Montserrat-900.woff2) format('woff2');font-weight:100 900}
+@font-face{font-family:PS;src:url(../fonts/PublicSans-400.woff2);font-weight:400}
+@font-face{font-family:PS;src:url(../fonts/PublicSans-500.woff2);font-weight:500}
+@font-face{font-family:PS;src:url(../fonts/PublicSans-600.woff2);font-weight:600 900}
+:root{--Y:#F7B500;--bg:#17191d;--panel:#202327;--p2:#2a2e34;--p3:#333841;--bd:#3a3f47;--tx:#edeff2;--dim:#9aa1ab;--ac:#3d9bf2;--gold:#d4a94a;--red:#e2574c;--ok:#4caf7d;--warn:#e0a736}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1080px;height:1920px;overflow:hidden;background:#000}
+#root{position:absolute;left:0;top:0;width:1080px;height:1920px;overflow:hidden;background:#000;font-family:PS;color:var(--tx)}
+#bg{position:absolute;inset:-200px;background-image:radial-gradient(circle,#1d1d20 2px,transparent 2.5px);background-size:54px 54px}
+#cam{position:absolute;left:0;top:0;width:1080px;height:1920px;transform-origin:0 0}
+.abs{position:absolute}
+.M{font-family:M;letter-spacing:-0.02em}
+.c{transform:translate(-50%,-50%)}
+/* hook */
+#hc{position:absolute;left:290px;top:760px;width:500px;height:667px;border-radius:6px;box-shadow:0 30px 80px #000c}
+.hl{position:absolute;left:0;width:1080px;text-align:center;font-family:M;font-weight:900;font-size:150px;line-height:1;letter-spacing:-0.04em;overflow:hidden;height:150px}
+.hl span{display:inline-block}
+.reg{position:absolute;width:56px;height:56px;margin:-28px 0 0 -28px}
+#scrap{position:absolute;left:540px;top:1100px;font-family:M;font-weight:900;font-size:120px;color:var(--red);border:12px solid var(--red);padding:4px 36px;border-radius:18px;letter-spacing:0.04em;background:#0008}
+/* tiles */
+.tile{position:absolute;width:420px;height:520px;margin:-260px 0 0 -210px;background:var(--bg);border:2px solid var(--bd);border-radius:40px;overflow:hidden}
+.tile .ic{position:absolute;left:50%;top:150px;transform:translate(-50%,-50%)}
+.tile .nm{position:absolute;left:0;right:0;top:290px;text-align:center;font-family:M;font-weight:800;font-size:38px;line-height:1.1}
+.tile .ch{position:absolute;left:50%;top:420px;transform:translate(-50%,-50%);font-weight:600;font-size:24px;padding:10px 22px;border-radius:30px;background:var(--p3);color:var(--dim);white-space:nowrap}
+.tile .lab{position:absolute;left:50%;top:478px;transform:translate(-50%,-50%);font-family:M;font-weight:800;font-size:22px;color:var(--Y);letter-spacing:0.12em;white-space:nowrap}
+/* app */
+#app{position:absolute;overflow:hidden;border-radius:18px;background:var(--bg);border:2px solid var(--bd);box-shadow:0 40px 120px #000}
+#appIn{position:absolute;left:50%;top:50%;width:1000px;height:1000px;margin:-500px 0 0 -500px}
+#tb{position:absolute;left:0;top:0;width:1000px;height:64px;background:var(--panel);border-bottom:1px solid var(--bd);display:flex;align-items:center;padding:0 16px;gap:10px}
+#tb img{width:38px;height:38px;border-radius:8px}
+#tb .bn{font-weight:600;font-size:19px;white-space:nowrap}
+#tb .bn b{color:#e3b23c}
+.btn{font-weight:600;font-size:15px;padding:9px 13px;border-radius:8px;background:var(--p3);border:1px solid var(--bd);color:var(--tx);white-space:nowrap}
+.btn.pri{background:var(--ac);border-color:var(--ac)}
+.btn.on{background:var(--Y);color:#111;border-color:var(--Y)}
+#tbBtns{margin-left:auto;display:flex;gap:8px}
+.scr{position:absolute;left:0;top:64px;width:1000px;height:936px;overflow:hidden}
+/* load */
+#sLoad{text-align:center}
+#sLoad img{position:absolute;left:380px;top:110px;width:240px;height:240px;border-radius:30px}
+#ldT{position:absolute;left:0;right:0;top:390px;font-family:M;font-weight:800;font-size:50px}
+#ldS{position:absolute;left:0;right:0;top:462px;font-size:24px;color:var(--dim)}
+#ldB{position:absolute;left:310px;top:560px;width:380px;height:80px;border-radius:14px;background:var(--ac);font-weight:600;font-size:28px;line-height:80px}
+#ldR{position:absolute;left:0;right:0;top:690px;font-size:20px;color:var(--dim)}
+/* assign */
+#asH{position:absolute;left:40px;top:34px;font-weight:700;font-size:22px;color:var(--gold);letter-spacing:0.12em}
+#asS{position:absolute;left:40px;top:70px;font-size:22px;color:var(--dim)}
+.row{position:absolute;left:40px;width:920px;height:116px;border-radius:16px;background:var(--panel);border:1px solid var(--bd)}
+.row img{position:absolute;left:18px;top:10px;width:72px;height:96px;border:1px solid var(--bd);background:#fff}
+.row .fn{position:absolute;left:112px;top:40px;font-family:'DejaVu Sans Mono',monospace;font-size:25px;color:var(--dim)}
+.row .fn b{font-weight:400;color:var(--tx);position:relative}
+.row .ul{position:absolute;left:0;bottom:-6px;height:4px;background:var(--Y);border-radius:2px}
+.row .sw{position:absolute;left:690px;top:24px;width:68px;height:68px;border-radius:14px;border:2px solid var(--bd)}
+.row .sf{position:absolute;inset:4px;border-radius:9px}
+.row .cn{position:absolute;left:780px;top:40px;font-weight:600;font-size:26px}
+#asBadge{position:absolute;left:40px;top:830px;font-weight:600;font-size:24px;padding:14px 22px;border-radius:12px;background:#4caf7d22;color:var(--ok);border:1px solid var(--ok)}
+#asGo{position:absolute;left:640px;top:820px;width:320px;height:76px;border-radius:14px;background:var(--ac);font-weight:600;font-size:26px;line-height:76px;text-align:center}
+/* viewer */
+#cv{position:absolute;left:0;top:0;width:680px;height:880px;background:#2a2e34}
+#cvw{position:absolute;left:0;top:0;width:680px;height:880px;overflow:hidden}
+.sb{position:absolute;background:#ffffff18;border-radius:5px}
+.sb i{position:absolute;background:#c9ced6aa;border-radius:5px}
+#pn{position:absolute;left:680px;top:0;width:320px;height:880px;background:var(--panel);border-left:1px solid var(--bd);overflow:hidden}
+.ph{font-weight:700;font-size:16px;color:var(--gold);letter-spacing:0.12em}
+.lr{position:absolute;left:12px;width:296px;height:56px;border-radius:10px;background:var(--p2);border:1px solid var(--bd)}
+.lr .sq{position:absolute;left:12px;top:17px;font-size:16px;color:var(--dim);width:18px;text-align:center}
+.lr .sw{position:absolute;left:40px;top:17px;width:22px;height:22px;border-radius:4px;border:1px solid #0006}
+.lr .nm{position:absolute;left:76px;top:15px;font-weight:600;font-size:19px}
+.lr .ck{position:absolute;right:14px;top:15px;width:26px;height:26px;border-radius:6px;border:2px solid var(--ac);background:var(--ac);color:#fff;font-size:18px;line-height:22px;text-align:center;font-weight:700}
+.lr .ck.off{background:transparent;color:transparent;border-color:var(--dim)}
+#trapB{position:absolute;left:20px;top:440px;width:280px;height:54px;border-radius:10px;background:var(--p3);border:1px solid var(--bd);font-weight:600;font-size:19px;line-height:52px;text-align:center}
+#trapS{position:absolute;left:20px;top:508px;width:280px;font-size:17px;line-height:1.35;color:var(--warn);font-weight:600}
+#selS{position:absolute;left:20px;top:400px;width:280px;font-size:16px;color:var(--dim)}
+#bb{position:absolute;left:0;top:880px;width:1000px;height:56px;background:var(--panel);border-top:1px solid var(--bd)}
+#bb .btn{position:absolute;top:9px;font-size:15px;padding:8px 0;text-align:center}
+#zl{position:absolute;left:16px;top:17px;font-family:'DejaVu Sans Mono',monospace;font-size:17px;width:90px}
+#cmpBar{position:absolute;left:0;top:0;width:680px;height:58px;background:#202327ee;border-bottom:1px solid var(--bd);display:flex;align-items:center;gap:10px;padding:0 12px;font-size:15px;font-weight:600}
+#cmpBar .pill{padding:7px 12px;border-radius:8px;background:var(--p3)}
+#blinkLab{position:absolute;right:14px;top:72px;font-family:M;font-weight:800;font-size:22px;padding:6px 14px;border-radius:8px;background:#000c;letter-spacing:0.08em}
+#qc{position:absolute;z-index:5;left:0;top:0;width:320px;height:880px;background:var(--panel)}
+#qc .in{position:absolute;left:20px;top:84px;width:280px;height:46px;border-radius:8px;background:var(--p2);border:1px solid var(--bd);font-size:19px;line-height:44px;padding-left:12px}
+.qi{position:absolute;left:20px;width:280px;font-size:17px;line-height:1.3;padding-left:40px;font-weight:500}
+.qi .ck{position:absolute;left:0;top:0;width:26px;height:26px;border-radius:6px;border:2px solid var(--dim);font-size:18px;line-height:22px;text-align:center;color:#fff;font-weight:700}
+#qcSave{position:absolute;left:20px;top:530px;width:280px;height:54px;border-radius:10px;background:var(--p3);border:1px solid var(--bd);font-weight:600;font-size:19px;line-height:52px;text-align:center}
+#qcFile{position:absolute;left:20px;top:600px;width:280px;font-size:15px;line-height:1.4;padding:10px 12px;border-radius:10px;background:#4caf7d22;border:1px solid var(--ok);color:#bfe8cf}
+#qcHub{position:absolute;left:20px;top:820px;font-size:14px;color:var(--dim);font-family:'DejaVu Sans Mono',monospace}
+/* floating */
+#readout{position:absolute;width:250px;padding:12px 16px;border-radius:12px;background:#111317f2;border:1px solid var(--bd);font-family:'DejaVu Sans Mono',monospace;font-size:19px;line-height:1.5;white-space:pre;box-shadow:0 14px 40px #000a}
+#rulerLab{position:absolute;font-family:'DejaVu Sans Mono',monospace;font-weight:700;font-size:24px;padding:6px 12px;border-radius:8px;background:var(--Y);color:#111;white-space:nowrap}
+#gapLab,#starLab{position:absolute;font-weight:700;font-size:22px;padding:10px 16px;border-radius:10px;background:var(--red);color:#fff;white-space:nowrap;line-height:1.3}
+#snap{position:absolute;border-radius:10px;overflow:hidden;box-shadow:0 20px 60px #000}
+#snap img{width:100%;height:100%;display:block}
+/* phone */
+#phone{position:absolute;left:310px;top:390px;width:460px;height:940px;border-radius:64px;background:#0d0e10;border:10px solid #2c2f35;overflow:hidden;transform-origin:50% 50%}
+#phone .scrn{position:absolute;inset:0;background:#f3f4f6;color:#15171a}
+#phone .isl{position:absolute;left:50%;top:14px;width:120px;height:32px;margin-left:-60px;border-radius:20px;background:#000}
+#pT{position:absolute;left:28px;top:78px;font-family:M;font-weight:800;font-size:34px}
+#pN{position:absolute;left:30px;top:128px;font-weight:600;font-size:18px;padding:5px 12px;border-radius:20px;background:#f7b50033;color:#8a6200}
+#pCard{position:absolute;left:20px;top:180px;width:400px;height:640px;border-radius:24px;background:#fff;box-shadow:0 8px 30px #0002}
+#pPill{position:absolute;left:20px;top:20px;font-weight:700;font-size:16px;padding:6px 12px;border-radius:20px}
+#pCard .jn{position:absolute;left:20px;top:62px;font-weight:700;font-size:24px}
+#pCard .sb2{position:absolute;left:20px;top:96px;font-size:16px;color:#6b7280}
+#pCard img{position:absolute;left:80px;top:134px;width:240px;height:320px;border-radius:8px;border:1px solid #e5e7eb}
+#pAp{position:absolute;left:20px;top:560px;width:176px;height:58px;border-radius:14px;background:#22a05b;color:#fff;font-weight:700;font-size:21px;line-height:58px;text-align:center}
+#pDn{position:absolute;left:204px;top:560px;width:176px;height:58px;border-radius:14px;border:2px solid #dc4c41;color:#dc4c41;font-weight:700;font-size:21px;line-height:54px;text-align:center}
+#pChk{position:absolute;left:20px;top:476px;width:360px;font-size:15px;color:#374151;line-height:1.5}
+#pDash{position:absolute;left:20px;top:836px;width:400px;height:64px;border-radius:16px;background:#15171a;color:#fff;display:flex;justify-content:space-around;align-items:center;font-size:15px;font-weight:600}
+#pDash b{font-family:M;font-size:24px;margin-right:6px}
+/* lan */
+#lan{position:absolute;left:0;top:0;width:1080px;height:1920px}
+#offT{position:absolute;left:0;width:1080px;top:400px;text-align:center;font-family:M;font-weight:900;font-size:120px;line-height:1;letter-spacing:-0.04em;overflow:hidden;height:124px}
+#lanBox{position:absolute;left:70px;top:760px;width:940px;height:520px;border-radius:40px;border:4px dashed var(--Y)}
+#lanLab{position:absolute;left:110px;top:740px;padding:0 14px;background:#000;font-family:M;font-weight:800;font-size:26px;color:var(--Y);letter-spacing:0.1em}
+/* mac */
+#mac{position:absolute;overflow:hidden;border-radius:22px;background:#1c1d21;border:2px solid #3b3d44;box-shadow:0 40px 120px #000}
+#macIn{position:absolute;left:50%;top:50%;width:1000px;height:960px;margin:-480px 0 0 -500px}
+#mTB{position:absolute;left:0;top:0;width:1000px;height:56px;background:#2a2b30;border-bottom:1px solid #3b3d44}
+#mTB i{position:absolute;top:19px;width:18px;height:18px;border-radius:50%}
+#mTi{position:absolute;left:0;right:0;top:15px;text-align:center;font-weight:600;font-size:20px;color:#c9ccd3}
+#mBig{position:absolute;left:0;width:1000px;text-align:center;font-family:M;font-weight:900;line-height:1;letter-spacing:-0.03em}
+#drop{position:absolute;left:100px;top:200px;width:800px;height:500px;border-radius:30px;border:4px dashed #555a63}
+#dropT{position:absolute;left:0;right:0;top:120px;text-align:center;font-size:30px;font-weight:600;color:var(--dim)}
+.chip{position:absolute;width:150px;height:190px;margin:-95px 0 0 -75px;border-radius:16px;background:#fff;color:#111;font-family:M;font-weight:900;font-size:36px;text-align:center;padding-top:118px}
+.chip:before{content:'';position:absolute;right:0;top:0;width:40px;height:40px;background:linear-gradient(225deg,#1c1d21 50%,#d4d6db 50%);border-radius:0 16px 0 0}
+.chip i{position:absolute;left:30px;top:34px;width:90px;height:60px;border-radius:8px}
+.pane{position:absolute;overflow:hidden;border-radius:10px;border:2px solid #3b3d44;background:#fff}
+.pane img{position:absolute;left:0;top:0;width:100%;height:100%}
+.plab{position:absolute;font-family:M;font-weight:800;font-size:24px;letter-spacing:0.1em;white-space:nowrap}
+#chgBox{position:absolute;border:5px solid var(--Y);border-radius:6px}
+#chgLab{position:absolute;font-weight:700;font-size:20px;padding:6px 12px;border-radius:8px;background:var(--Y);color:#111;white-space:nowrap}
+#ocrCard{position:absolute;left:150px;top:850px;width:700px;height:96px;border-radius:16px;background:#2a2b30;border:1px solid #3b3d44;overflow:hidden}
+#ocrCard .k{position:absolute;left:22px;top:12px;font-family:M;font-weight:800;font-size:16px;letter-spacing:0.12em;color:var(--Y)}
+#ocrCard .v{position:absolute;left:22px;top:40px;font-family:'DejaVu Sans Mono',monospace;font-size:28px;white-space:nowrap}
+#ocrCard .v s{color:#ff7b70;text-decoration-thickness:3px}
+#ocrCard .v u{color:#111;background:var(--Y);text-decoration:none;padding:0 4px;border-radius:4px}
+#ocrBadge{position:absolute;right:20px;top:26px;font-weight:700;font-size:18px;padding:8px 14px;border-radius:20px;background:#4caf7d22;color:#9fe0b9;border:1px solid var(--ok)}
+#scanM{position:absolute;height:6px;background:var(--Y);border-radius:3px}
+/* screen-space */
+#cursor{position:absolute;left:0;top:0;width:64px;height:64px;margin:-32px 0 0 -32px}
+#keyb{position:absolute;font-family:M;font-weight:800;font-size:24px;padding:6px 14px;border-radius:10px;background:#fff;color:#111;white-space:nowrap;box-shadow:0 6px 20px #0008}
+#tag{position:absolute;left:540px;top:290px;height:64px;border-radius:32px;background:#111214;border:2px solid #2b2d31;overflow:hidden;white-space:nowrap}
+#tag .t{position:absolute;left:0;top:0;height:60px;line-height:60px;padding:0 30px 0 56px;font-family:M;font-weight:800;font-size:27px;letter-spacing:0.08em;white-space:nowrap}
+#tag .d{position:absolute;left:24px;top:22px;width:16px;height:16px;border-radius:50%;background:var(--Y)}
+#cap{position:absolute;left:60px;width:960px;top:1400px;height:200px;text-align:center;font-family:M;font-weight:800;font-size:66px;line-height:1.12;letter-spacing:-0.01em}
+#cap span{display:inline-block;margin:0 9px;text-shadow:0 4px 18px #000;-webkit-text-stroke:12px #000;paint-order:stroke fill}
+#end{position:absolute;inset:0}
+#logo{position:absolute;left:196px;top:273px;width:760px;height:760px}
+#e1{position:absolute;left:0;width:1080px;top:1090px;text-align:center;font-family:M;font-weight:800;font-size:38px;overflow:hidden;height:52px}
+#e2{position:absolute;left:540px;top:1200px;font-family:M;font-weight:900;font-size:40px;letter-spacing:0.08em;padding:24px 44px;border-radius:50px;background:var(--Y);color:#111;white-space:nowrap}
+</style></head>
+<body><div id="root">
+<div id="bg"></div>
+<div id="cam">
+  <!-- HOOK -->
+  <div id="hook" class="abs" style="left:0;top:0">
+    <canvas id="hc" width="1000" height="1334"></canvas>
+    <div class="hl" id="h1" style="top:330px"><span>ONE</span></div>
+    <div class="hl" id="h2" style="top:472px"><span style="color:var(--Y)">WRONG</span></div>
+    <div class="hl" id="h3" style="top:614px"><span>PLATE</span></div>
+    <div id="scrap" class="c">SCRAP</div>
+  </div>
+  <!-- TWO -->
+  <div id="twoH" class="hl" style="top:420px;font-size:120px;height:124px"><span><span style="color:var(--Y)">TWO</span> TOOLS</span></div>
+  <div id="twoS" class="abs M" style="left:0;width:1080px;top:560px;text-align:center;font-weight:800;font-size:34px;letter-spacing:0.12em;color:var(--dim);overflow:hidden;height:44px"><span style="display:inline-block">BEFORE IT HITS THE PRESS</span></div>
+  <div class="tile" id="tileL">
+    <svg class="ic" width="190" height="170" viewBox="0 0 190 170"><g style="mix-blend-mode:multiply">
+      <rect x="10" y="10" width="110" height="110" rx="14" fill="#00aeef"/><rect x="35" y="25" width="110" height="110" rx="14" fill="#ec008c" opacity=".9"/>
+      <rect x="55" y="40" width="110" height="110" rx="14" fill="#fff200" opacity=".85"/><rect x="75" y="55" width="110" height="110" rx="14" fill="none" stroke="#edeff2" stroke-width="8"/></g></svg>
+    <div class="nm">TIFF Plate<br>Checker</div><div class="ch">Windows · Mac</div><div class="lab">PLATES</div>
+  </div>
+  <div class="tile" id="tileR">
+    <svg class="ic" width="190" height="170" viewBox="0 0 190 170"><rect x="40" y="6" width="110" height="150" rx="12" fill="#edeff2"/>
+      <rect x="58" y="30" width="74" height="10" rx="4" fill="#9aa1ab"/><rect x="58" y="52" width="56" height="10" rx="4" fill="#9aa1ab"/><rect x="58" y="74" width="74" height="10" rx="4" fill="#9aa1ab"/>
+      <rect x="50" y="98" width="70" height="34" rx="4" fill="none" stroke="#F7B500" stroke-width="7"/></svg>
+    <div class="nm">Proof<br>Checker</div><div class="ch">for Mac · next</div><div class="lab">PROOFS</div>
+  </div>
+  <!-- APP -->
+  <div id="app"><div id="appIn">
+    <div id="tb"><img src="job/logo.jpg"><div class="bn">TIFF Plate Checker <b id="tbPM">· Prepress Monk</b></div>
+      <div id="tbBtns"><div class="btn">Save Colors</div><div class="btn" id="bCmp">Compare with JPEG…</div><div class="btn pri" id="bSub">Submit for Approval</div><div class="btn">← Edit Colors</div></div></div>
+    <div class="scr" id="sLoad"><img src="job/logo.jpg"><div id="ldT">TIFF Plate Checker</div><div id="ldS">A Prepress Tool From Prepress Monk</div>
+      <div id="ldB">Choose Job Folder…</div><div id="ldR">Recent · MASALA-CRUNCH_200dpi</div></div>
+    <div class="scr" id="sAssign"><div id="asH">ASSIGN INK COLOURS</div><div id="asS">5 separations · MASALA-CRUNCH_200dpi</div>
+      <div id="rows"></div><div id="asBadge">✓ 5 / 5 colours auto-detected</div><div id="asGo">Open Viewer →</div></div>
+    <div class="scr" id="sView">
+      <div id="cvw"><canvas id="cv" width="1360" height="1760"></canvas>
+        <div class="sb" id="sbV" style="right:6px;top:6px;width:10px;height:860px"><i></i></div>
+        <div class="sb" id="sbH" style="left:6px;bottom:6px;width:660px;height:10px"><i></i></div>
+        <div id="cmpBar"><span>Compare</span><span class="pill" id="abl">● Auto Blink</span><span class="pill">Position Proof</span><span class="pill">DPI 200</span><span class="pill">Width 152.4 mm</span></div>
+        <div id="blinkLab">PLATES</div></div>
+      <div id="pn"><div class="ph" style="position:absolute;left:20px;top:22px">PLATES · PRINT ORDER</div><div id="lrs"></div>
+        <div id="selS"></div><div id="trapB">Check Trapping</div><div id="trapS"></div>
+        <div id="qc"><div class="ph" style="position:absolute;left:20px;top:22px">QC CHECKLIST</div>
+          <div style="position:absolute;left:20px;top:56px;font-size:15px;color:var(--dim)">Checked by</div><div class="in" id="qcName"></div>
+          <div class="ph" style="position:absolute;left:20px;top:150px;font-size:13px;color:var(--dim)">QUICK CHECK</div>
+          <div id="qis"></div><div id="qcSave">Save QC Report</div>
+          <div id="qcFile">✓ Saved<br>QC Reports/Ravi/<br>MASALA-CRUNCH_QC.pdf</div><div id="qcHub">Hub · 192.168.1.20:8787</div></div></div>
+      <div id="bb"><div id="zl">53%</div>
+        <div class="btn" id="bView" style="left:120px;width:280px">View: Surface (normal)</div>
+        <div class="btn" id="bRul" style="left:414px;width:96px">Ruler</div>
+        <div class="btn" id="bDen" style="left:522px;width:110px">Density</div>
+        <div class="btn" style="left:644px;width:140px">Fast Preview</div>
+        <div class="btn" style="left:796px;width:130px">All on/off</div></div>
+    </div>
+  </div></div>
+  <div id="snap"><img src="job/composite.png"></div>
+  <!-- LAN -->
+  <div id="lan">
+    <div id="offT"><span style="display:inline-block">100% <span style="color:var(--Y)">OFFLINE</span></span></div>
+    <svg id="lanSvg" class="abs" style="left:0;top:0" width="1080" height="1400" viewBox="0 0 1080 1400">
+      <g id="cloud" transform="translate(540,620)"><path d="M-70 30 a40 40 0 0 1 10-78 a56 56 0 0 1 104-6 a38 38 0 0 1 30 84 z" fill="none" stroke="#6b717b" stroke-width="8" stroke-linejoin="round"/></g>
+      <line id="upl" x1="540" y1="670" x2="540" y2="900" stroke="#6b717b" stroke-width="6" stroke-dasharray="14 12"/>
+      <g id="cut" transform="translate(540,740)"><line x1="-34" y1="-34" x2="34" y2="34" stroke="#e2574c" stroke-width="12" stroke-linecap="round"/><line x1="34" y1="-34" x2="-34" y2="34" stroke="#e2574c" stroke-width="12" stroke-linecap="round"/></g>
+      <line id="l1" x1="400" y1="1010" x2="490" y2="1010" stroke="#F7B500" stroke-width="6" stroke-dasharray="14 12"/>
+      <line id="l2" x1="590" y1="1010" x2="690" y2="1010" stroke="#F7B500" stroke-width="6" stroke-dasharray="14 12"/>
+      <g id="router" transform="translate(540,1010)"><rect x="-50" y="-26" width="100" height="52" rx="12" fill="#202327" stroke="#edeff2" stroke-width="5"/>
+        <circle cx="-22" cy="0" r="6" fill="#F7B500"/><circle cx="0" cy="0" r="6" fill="#4caf7d"/><circle cx="22" cy="0" r="6" fill="#4caf7d"/>
+        <path d="M-30 -44 a42 42 0 0 1 60 0 M-18 -34 a24 24 0 0 1 36 0" fill="none" stroke="#edeff2" stroke-width="5" stroke-linecap="round"/></g>
+      <path id="lapBase" d="M150 1132 h240 l24 26 h-288 z" fill="#2c2f35"/>
+    </svg>
+    <div id="lanBox"></div><div id="lanLab">YOUR LOCAL NETWORK</div>
+  </div>
+  <!-- PHONE -->
+  <div id="phone"><div class="scrn">
+    <div style="position:absolute;left:34px;top:18px;font-weight:700;font-size:17px">9:41</div><div class="isl"></div>
+    <div id="pT">Approve Queue</div><div id="pN">1 pending</div>
+    <div id="pCard"><div id="pPill">Pending</div><div class="jn">MASALA CRUNCH · Pouch</div><div class="sb2">Submitted by Ravi · 5s ago</div>
+      <img src="job/composite.png"><div id="pChk">✓ QC checklist 4 / 4 &nbsp; ✓ Trapping noted</div>
+      <div id="pAp">Approve</div><div id="pDn">Deny</div></div>
+    <div id="pDash"><span><b>12</b>approved</span><span><b>1</b>denied</span><span><b id="pDP">1</b>pending</span></div>
+  </div></div>
+  <!-- MAC -->
+  <div class="tile" id="tileR2" style="display:none"></div>
+  <div id="mac"><div id="macIn">
+    <div id="mTB"><i style="left:22px;background:#ff5f57"></i><i style="left:50px;background:#febc2e"></i><i style="left:78px;background:#28c840"></i><div id="mTi">Proof Checker — MASALA-CRUNCH</div></div>
+    <div id="mBig"></div>
+    <div id="drop"><div id="dropT">Drop artwork here</div></div>
+    <div class="chip" id="cPDF"><i style="background:#e2574c"></i>PDF</div>
+    <div class="chip" id="cTIF"><i style="background:#3d9bf2"></i>TIFF</div>
+    <div class="chip" id="cPSD"><i style="background:#2f6fde"></i>PSD</div>
+    <div class="pane" id="paA"><img src="job/proof.jpg"></div>
+    <div class="pane" id="paB"><img src="job/ours.png"></div>
+    <div class="plab" id="lbA">APPROVED</div><div class="plab" id="lbB">OURS</div>
+    <div id="chgBox"></div><div id="chgLab">CHANGE 1 · TEXT</div><div id="scanM"></div>
+    <div id="ocrCard"><div class="k">TEXT READ · OFFLINE OCR</div><div class="v">Net Wt. <s>150</s> → <u>105</u> g</div><div id="ocrBadge">Mac reader · offline</div></div>
+  </div></div>
+  <div id="readout"></div><div id="rulerLab"></div><div id="gapLab">Magenta ↔ Cyan · 2 px gap<br><span style="font-weight:500;font-size:18px">no trap — will show white on press</span></div>
+  <div id="starLab">Missing on plates!</div>
+</div>
+<div id="end"><img id="logo" src="job/logo.jpg">
+  <div id="e1"><span style="display:inline-block">TIFF Plate Checker <span style="color:var(--Y)">·</span> Proof Checker for Mac</span></div>
+  <div id="e2" class="c">FOLLOW FOR THE LAUNCH</div></div>
+<div id="tag"><div class="d"></div><div class="t" id="tagA"></div><div class="t" id="tagB"></div></div>
+<div id="cap"></div>
+<div id="keyb"></div>
+<svg id="cursor" viewBox="-32 -32 64 64"><circle r="19" fill="#0006" stroke="#F7B500" stroke-width="5"/><line x1="-30" y1="0" x2="30" y2="0" stroke="#F7B500" stroke-width="4"/><line x1="0" y1="-30" x2="0" y2="30" stroke="#F7B500" stroke-width="4"/>
+  <rect id="eye" x="-7" y="-7" width="14" height="14" fill="none" stroke="#fff" stroke-width="3"/></svg>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x)), lerp = (a, b, p) => a + (b - a) * p;
+const eo = x => x >= 1 ? 1 : 1 - Math.pow(2, -10 * x);                       // expo out
+const eio = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;   // cubic in-out
+const spr = (x, w = 13) => x <= 0 ? 0 : 1 - (1 + w * x) * Math.exp(-w * x);  // critically damped, no overshoot
+const P = (t, t0, d, e = eo) => e(clamp((t - t0) / d));
+const S = {}; TL.scenes.forEach(s => S[s.id] = s);
+const WD = {}; TL.words.forEach(w => (WD[w.scene] = WD[w.scene] || []).push(w));
+const W = (id, i) => WD[id][i].s;
+const vis = (el, on) => { el.style.display = on ? '' : 'none'; };
+const T = (el, x, y, s = 1, r = 0, extra = '') => { el.style.transform = `translate(${x}px,${y}px) scale(${s}) rotate(${r}deg) ${extra}`; };
+const rect = (el, x, y, w, h) => { el.style.left = x + 'px'; el.style.top = y + 'px'; el.style.width = w + 'px'; el.style.height = h + 'px'; };
+const pressed = (t, tc) => t >= tc - 0.04 && t < tc + 0.3;
+const CY = 845;
+
+/* ---------- plates ---------- */
+const NAMES = ['Cyan', 'Magenta', 'Yellow', 'Black', 'White'];
+const INK = ['#00aeef', '#ec008c', '#fff200', '#231f20', '#d2e6fb'];
+const IMG = {}; const toLoad = [...NAMES.map(n => ['p' + n, `job/MASALA-CRUNCH_${n}.png`]), ['proof', 'job/proof.jpg'], ['ours', 'job/ours.png'], ['ants0', 'job/ants0.png'], ['ants1', 'job/ants1.png'], ['trap', 'job/trap.png'], ['logo', 'job/logo.jpg']];
+const TINT = [];
+function mk(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+function buildTints() {
+  NAMES.forEach((n, i) => { const c = mk(1200, 1600), x = c.getContext('2d');
+    x.drawImage(IMG['p' + n], 0, 0); x.globalCompositeOperation = 'screen'; x.fillStyle = INK[i]; x.fillRect(0, 0, 1200, 1600); TINT[i] = c; });
+}
+const COMP = mk(1200, 1600), cx2 = COMP.getContext('2d'); let compKey = '';
+function compose(layers) { // layers: [{i,a,dx,dy}]
+  const key = layers.map(l => `${l.i}:${l.a.toFixed(3)}:${l.dx | 0}:${l.dy | 0}`).join('|');
+  if (key === compKey) return COMP; compKey = key;
+  cx2.globalCompositeOperation = 'source-over'; cx2.globalAlpha = 1; cx2.fillStyle = '#fff'; cx2.fillRect(0, 0, 1200, 1600);
+  cx2.globalCompositeOperation = 'multiply';
+  for (const l of layers) { if (l.a <= 0) continue; cx2.globalAlpha = l.a; cx2.drawImage(TINT[l.i], l.dx, l.dy); }
+  cx2.globalAlpha = 1; cx2.globalCompositeOperation = 'source-over'; return COMP;
+}
+const ALL = [0, 1, 2, 3, 4].map(i => ({ i, a: 1, dx: 0, dy: 0 }));
+
+/* ---------- keyframe tracks ---------- */
+function track(list, t, init) {
+  let cur = init.slice();
+  for (const k of list) { if (t < k[0]) break; const p = eio(clamp((t - k[0]) / k[1])); cur = cur.map((v, j) => lerp(v, k[2 + j], p)); }
+  return cur;
+}
+// source px -> stage coords for the viewer canvas (fit 0.525, canvas centre at stage 380,864)
+const FIT = 0.525;
+function s2s(sx, sy, v) { return [380 + (sx - v.cx) * FIT * v.z * v.mx, 864 + (sy - v.cy) * FIT * v.z]; }
+
+/* ---------- time plan ---------- */
+let CAM, CUR, CLICKS, VZ, ROWY;
+function plan() {
+  const rowY = i => 360 + 190 + i * 132 + 58;
+  ROWY = rowY;
+  const lrY = i => 360 + 64 + 70 + i * 66 + 28;
+  const gap = s2s(520, 1270, { cx: 600, cy: 800, z: 1, mx: 1 }), star = s2s(1010, 190, { cx: 600, cy: 800, z: 1, mx: 1 });
+  CAM = [
+    [0, 3, 540, 960, 1.07], [2.55, .45, 540, 870, 1.0], [3.4, 3, 540, 880, 1.05],
+    [6.25, .5, 540, 860, 1.0], [6.8, 1.6, 540, 760, 1.1],
+    [8.6, .4, 540, 845, 1.0], [9.5, .6, 540, 760, 1.08],
+    ...[0, 1, 2, 3, 4].map(i => [W('assign', 5) + i * .32 - .1, .32, 540, rowY(i) - 40, 1.22]),
+    [12.0, .55, 540, 845, 1.02],
+    [13.45, .4, 540, 845, 1.0], [15.5, .6, 820, 640, 1.5], [18.8, .7, 540, 845, 1.0],
+    [19.95, .5, 430, 900, 1.12],
+    [23.3, .6, 380, 820, 1.22], [25.2, .6, 975 * FIT + 65, 1330 * FIT + 444, 1.55],
+    [27.0, .5, 380, 870, 1.12], [29.0, .5, 560, 760, 1.12],
+    [31.4, .5, 560, 845, 1.05], [33.0, .9, 380, 900, 1.2],
+    [35.0, .4, 540, 845, 1.0], [36.0, .8, star[0] - 80, star[1] + 120, 1.45],
+    [37.45, .55, 860, 760, 1.42], [39.9, .5, 620, 640, 1.06],
+    [41.9, .5, 540, 860, 1.0], [42.4, 2.4, 540, 900, 1.1],
+    [44.9, .7, 540, 900, 0.96],
+    [47.85, .75, 1620, 860, 1.0], [48.8, 1.4, 1620, 880, 1.04],
+    [50.5, 1.5, 1620, 845, 1.0], [55.3, .9, 1540, 1120, 2.0],
+    [57.3, .7, 1560, 1140, 1.55], [59.8, .3, 1560, 1140, 1.55]
+  ];
+  const M = (ta, x, y, d = .45) => [ta - d, d, x, y];
+  const box = [1120 + 342, 380 + 728];
+  CUR = [
+    M(3.1, 540, 880, .5),
+    M(6.1, 300, 900, .5),
+    M(8.6, 540, 1024, .6),
+    M(12.9, 840, 1282, .7),
+    M(15.9, 900, 1150, .6), M(16.3, 1000, lrY(1), .35), M(16.85, 840, lrY(3), .35),
+    M(17.6, 830, lrY(3), .3), M(18.35, 830, lrY(0), .6),
+    M(19.9, 650, 1100, .5), M(20.1, 300, 1332, .35),
+    M(23.55, 600, 1332, .4), M(23.95, ...s2s(80, 150, { cx: 600, cy: 800, z: 1, mx: 1 }), .35), M(24.6, ...s2s(300, 600, { cx: 600, cy: 800, z: 1, mx: 1 }), .4),
+    M(25.35, 490, 1332, .45), M(25.75, ...s2s(830, 1345, { cx: 600, cy: 800, z: 1, mx: 1 }), .35), M(26.6, ...s2s(1120, 1345, { cx: 600, cy: 800, z: 1, mx: 1 }), .8),
+    M(27.6, 560, 950, .5), M(29.55, 780, lrY(0), .5),
+    M(31.8, 880, 360 + 64 + 467, .55),
+    M(35.15, 618, 392, .45),
+    M(37.65, 880, 360 + 64 + 107, .4), M(38.0, 753, 621, .25), M(38.15, 753, 691, .1), M(38.3, 753, 761, .1), M(38.45, 753, 831, .1),
+    M(38.7, 880, 360 + 64 + 557, .25), M(40.2, 802, 392, .55),
+    M(42.5, 442, 1110, .5),
+    M(45.2, 540, 1010, .5),
+    M(48.3, 1620, 880, .6),
+    M(51.2, 1440, 850, .5), M(52.4, 1620, 850, .5), M(52.75, 1800, 850, .3),
+    M(55.3, box[0] - 30, box[1] + 60, .6),
+    M(57.9, box[0] + 150, box[1] + 40, .5)
+  ];
+  CLICKS = [6.2, 8.72, 13.05, 16.36, 16.76, 16.95, 17.62, 18.35, 20.15, 23.6, 25.4, 29.6, 31.84, 35.2, 37.68, 38.02, 38.17, 38.32, 38.47, 38.72, 40.22, 42.55];
+  VZ = [ // canvas zoom: [t0, d, z, cx, cy]
+    [27.12, 1.0, 15, 975, 1420], [28.06, .9, 15, 1050, 1440], [29.0, .5, 1, 600, 800],
+    [33.0, .9, 24, 520, 1270], [35.0, .3, 1, 600, 800]
+  ];
+}
+
+/* ---------- static DOM ---------- */
+function buildDom() {
+  $('rows').innerHTML = NAMES.map((n, i) => `<div class="row" id="r${i}" style="top:${190 - 64 + i * 132}px"><img src="job/MASALA-CRUNCH_${n}.png">
+    <div class="fn">MASALA-CRUNCH_<b>${n}<i class="ul" id="u${i}"></i></b>.tif</div><div class="sw"><div class="sf" id="f${i}" style="background:${INK[i]}"></div></div><div class="cn" id="n${i}">${n}</div></div>`).join('');
+  $('lrs').innerHTML = NAMES.map((n, i) => `<div class="lr" id="l${i}"><div class="sq" id="q${i}"></div><div class="sw" style="background:${INK[i]}"></div><div class="nm">${n}</div><div class="ck" id="k${i}">✓</div></div>`).join('');
+  const QI = ['Veg / Non-veg logo correct &amp; registered', 'Trapping checked', 'Blink vs proof done', 'Barcode &amp; net weight'];
+  $('qis').innerHTML = QI.map((q, i) => `<div class="qi" style="top:${184 + i * 70}px"><div class="ck" id="qk${i}"></div>${q}</div>`).join('');
+  // reg marks
+  const RM = [[540, 730], [262, 1093], [818, 1093], [540, 1455]];
+  $('hook').insertAdjacentHTML('beforeend', RM.map((p, i) => `<svg class="reg" id="rg${i}" style="left:${p[0]}px;top:${p[1]}px" viewBox="-28 -28 56 56">
+    <g class="rm"><circle r="16" fill="none" stroke="#ec008c" stroke-width="4"/><line x1="-26" x2="26" stroke="#ec008c" stroke-width="3"/><line y1="-26" y2="26" stroke="#ec008c" stroke-width="3"/></g>
+    <g><circle r="16" fill="none" stroke="#fff" stroke-width="4"/><line x1="-26" x2="26" stroke="#fff" stroke-width="3"/><line y1="-26" y2="26" stroke="#fff" stroke-width="3"/></g></svg>`).join(''));
+  // captions: chunk words per scene
+  CH = [];
+  for (const id in WD) {
+    if (id === 'hook' || id === 'mac' || id === 'end') continue;
+    let cur = [];
+    WD[id].forEach((w, i) => {
+      const txt = w.w.replace(/[.,]+$/g, '').replace(/^Q$/, 'QC').toUpperCase();
+      cur.push({ t: txt, s: w.s, e: w.e });
+      const nx = WD[id][i + 1], br = /[.,]$/.test(w.w) || cur.length >= 3 || cur.map(c => c.t).join(' ').length > 15 || !nx || nx.s - w.e > 0.35;
+      if (br) { CH.push(cur); cur = []; }
+    });
+  }
+  CH.forEach((c, i) => { c.s0 = c[0].s - 0.06; c.e0 = CH[i + 1] && CH[i + 1][0].s - c[c.length - 1].e < 0.9 ? CH[i + 1][0].s - 0.06 : c[c.length - 1].e + 0.45; });
+}
+let CH;
+
+const TAGS = { two: 'PREPRESS MONK · TOOLS', intro: 'TIFF PLATE CHECKER', assign: '01 · AUTO COLOUR ASSIGN', stack: '02 · LIVE INK STACK', mirror: '03 · ENGRAVER VIEW',
+  density: '04 · DENSITY + RULER', zoom: '05 · DEEP ZOOM + SELECTION', trap: '06 · TRAPPING CHECK', blink: '07 · BLINK VS PROOF', qc: '08 · QC REPORT',
+  phone: '09 · PHONE APPROVAL', offline: '10 · 100% OFFLINE', mac: 'COMING NEXT', macfeat: 'PROOF CHECKER · MAC', ocr: 'OFFLINE TEXT READER' };
+
+/* ---------- per-frame ---------- */
+const cv = $('cv'), cvx = cv.getContext('2d'), hc = $('hc'), hcx = hc.getContext('2d');
+function drawView(ctx, w, h, src, v, overlays) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#2a2e34'; ctx.fillRect(0, 0, w, h);
+  const k = (w / 680) * FIT * v.z;
+  ctx.setTransform(k * v.mx, 0, 0, k, w / 2 - v.cx * k * v.mx, h / 2 - v.cy * k);
+  ctx.imageSmoothingEnabled = v.z < 3; ctx.imageSmoothingQuality = 'high';
+  ctx.shadowColor = '#0008'; ctx.shadowBlur = v.z < 2 ? 30 : 0; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 1200, 1600); ctx.shadowBlur = 0;
+  ctx.drawImage(src, 0, 0);
+  if (overlays) overlays(ctx, k);
+}
+
+window.seek = function (t) {
+  const sc = TL.scenes.find(s => t >= s.start && t < s.start + s.dur) || TL.scenes[TL.scenes.length - 1];
+  // camera
+  let [fx, fy, s] = track(CAM, t, [540, 900, 1]);
+  fx += 7 * Math.sin(t * .7) + 4 * Math.sin(t * 1.3 + 2); fy += 6 * Math.sin(t * .53 + 1); s *= 1 + .008 * Math.sin(t * .9);
+  const endP = P(t, 59.9, .55, eio);
+  $('cam').style.transform = `translate(${540 - fx * s}px,${CY - fy * s}px) scale(${s})`;
+  const toScr = (x, y) => [(x - fx) * s + 540, (y - fy) * s + CY];
+  $('bg').style.transform = `translate(${(-fx * .25) % 54}px,${(-fy * .25) % 54}px)`;
+
+  ['readout','rulerLab','gapLab','starLab'].forEach(id => vis($(id), false));
+  /* ===== HOOK ===== */
+  const hk = t < 3.1; vis($('hook'), hk);
+  if (hk) {
+    const fix = P(t, 2.45, .35, x => spr(x * 3)), mis = 1 - fix;
+    const mx = (18 + 10 * Math.sin(t * 5)) * mis * (0.4 + 0.6 * P(t, W('hook', 1), .2)), my = (-10 + 6 * Math.sin(t * 4 + 1)) * mis;
+    const out = P(t, 2.6, .45, eio);
+    const lay = ALL.map(l => l.i === 1 ? { i: 1, a: 1, dx: mx, dy: my } : l);
+    hcx.setTransform(1, 0, 0, 1, 0, 0); hcx.drawImage(compose(lay), 0, 0, 1000, 1334);
+    const pin = P(t, 0, .6);
+    T(hc, 0, 900 * (1 - pin) + 900 * out, 1, 0); hc.style.transform += ` rotate(${-3 * (1 - pin) + 0.6 * Math.sin(t)}deg)`;
+    [['h1', 0], ['h2', 1], ['h3', 2]].forEach(([id, i]) => { const p = P(t, W('hook', i) - .06, .35, x => spr(x * 2.2)); const sp = $(id).firstElementChild;
+      sp.style.transform = `translateY(${(1 - p) * 150 - out * 160}px) scale(${1 + .25 * (1 - p)})`; });
+    $('h2').firstElementChild.style.transform += ` translateX(${mx * .6}px)`;
+    const sp = P(t, W('hook', 9) - .04, .22, x => spr(x * 2)); vis($('scrap'), t > W('hook', 9) - .05 && t < 2.62);
+    $('scrap').style.transform = `translate(-50%,-50%) scale(${lerp(2.2, 1, sp)}) rotate(-9deg)`;
+    for (let i = 0; i < 4; i++) { const r = $('rg' + i); r.querySelector('.rm').setAttribute('transform', `translate(${mx * .5},${my * .5})`);
+      const dy = i === 0 ? 0 : (i === 3 ? 600 : 0) * out, dx = i === 1 ? -500 * out : i === 2 ? 500 * out : 0;
+      T(r, dx, dy + (i === 0 ? 0 : 0), P(t, .2 + i * .08, .4)); vis(r, !(i === 0 && t > 2.55)); }
+  }
+
+  /* ===== TWO ===== */
+  const twoOn = t >= 3.3 && t < 6.9;
+  vis($('twoH'), twoOn); vis($('twoS'), twoOn);
+  if (twoOn) {
+    const out = P(t, 6.15, .4, eio), p = P(t, W('two', 3) - .05, .4, x => spr(x * 2.2));
+    $('twoH').firstElementChild.style.transform = `translateY(${(1 - p) * 130 - out * 140}px)`;
+    const p2 = P(t, W('two', 8) - .05, .4);
+    $('twoS').firstElementChild.style.transform = `translateY(${(1 - p2) * 46 - out * 50}px)`;
+  }
+  const tl = $('tileL'), tr = $('tileR');
+  const tsp = P(t, W('two', 3) - .05, .55, x => spr(x * 1.7));
+  vis(tl, t >= W('two', 3) - .05 && t < 6.26);
+  if (t < 6.26) { const x = lerp(540, 300, tsp); tl.style.left = x + 'px'; tl.style.top = '900px'; T(tl, 0, 0, lerp(.12, 1, tsp)); }
+  // right tile: emerges with the left one, parks off to the right, returns as the Mac app
+  const trOn = t >= W('two', 3) - .05 && t < 48.95; vis(tr, trOn);
+  if (trOn) { const park = P(t, 6.2, .7, eio); tr.style.left = lerp(lerp(540, 780, tsp), 1620, park) + 'px'; tr.style.top = '900px';
+    const pulse = t > 48 ? 1 + .04 * P(t, W('mac', 0), .25) : 1; T(tr, 0, 0, lerp(.12, 1, tsp) * pulse); }
+  [tl, tr].forEach(el => { const l = el.querySelector('.lab'); const p = P(t, W('two', 6) - .05, .35); l.style.opacity = p; l.style.transform = `translate(-50%,${-50 + (1 - p) * 60}%)`; });
+
+  /* ===== APP ===== */
+  const appOn = t >= 6.2 && t < 48.6; const app = $('app'); vis(app, appOn);
+  if (appOn) {
+    const m = P(t, 6.22, .55, eio);
+    let x = lerp(90, 40, m), y = lerp(640, 360, m), w = lerp(420, 1000, m), h = lerp(520, 1000, m);
+    rect(app, x, y, w, h); app.style.borderRadius = lerp(40, 18, m) + 'px';
+    // leave for the phone, then shrink into the laptop
+    const away = P(t, 41.95, .55, eio), lap = P(t, 44.95, .7, eio);
+    const ax = lerp(0, -760, away), as = lerp(1, .85, away);
+    const lx = 270 - 540, ly = 1025 - 860, ls = .22;
+    app.style.transformOrigin = '50% 50%';
+    app.style.transform = `translate(${lerp(ax, lx, lap)}px,${lerp(0, ly, lap)}px) scale(${lerp(as, ls, lap)})`;
+    $('appIn').style.opacity = 1;
+    const tbB = t >= 13.3; vis($('tbBtns'), tbB); vis($('tbPM'), !tbB);
+    // screens
+    const ld = t < 9.4, as2 = t >= 8.9 && t < 13.6, vw = t >= 13.2;
+    vis($('sLoad'), ld); vis($('sAssign'), as2); vis($('sView'), vw);
+    if (ld) { const o = P(t, 8.9, .5, eio); T($('sLoad'), 0, -936 * o); $('ldB').style.background = pressed(t, 8.72) ? '#2a7cc9' : ''; }
+    if (as2) {
+      const i0 = P(t, 8.9, .5, eio), o = P(t, 13.2, .45, eio); T($('sAssign'), 0, 936 * (1 - i0) - 936 * o);
+      for (let i = 0; i < 5; i++) {
+        const r = $('r' + i), p = P(t, W('assign', 3) + i * .08, .45, x => spr(x * 2)); T(r, 0, (1 - p) * 300, lerp(.9, 1, p)); r.style.opacity = clamp(p * 3);
+        const ts = W('assign', 5) + i * .32, u = P(t, ts, .2), f = P(t, ts + .14, .3, x => spr(x * 2));
+        $('u' + i).style.width = (u * 100) + '%'; $('u' + i).style.opacity = 1 - P(t, ts + .6, .3);
+        $('f' + i).style.transform = `scale(${f})`; const n = $('n' + i); n.style.opacity = f; n.style.transform = `translateX(${(1 - f) * -30}px)`;
+        r.style.borderColor = t > ts && t < ts + .45 ? '#F7B500' : '';
+      }
+      const b = P(t, W('assign', 11) - .05, .4, x => spr(x * 2)); $('asBadge').style.transform = `scale(${b})`; $('asBadge').style.opacity = clamp(b * 2);
+      $('asGo').style.background = pressed(t, 13.05) ? '#2a7cc9' : '';
+    }
+    if (vw) viewer(t, toScr);
+  }
+
+  /* ===== snapshot card flies to the hub ===== */
+  const snOn = t >= 40.3 && t < 41.5; vis($('snap'), snOn);
+  if (snOn) { const p = P(t, 40.3, 1.1, eio), p2 = P(t, 40.65, .8, x => x * x);
+    rect($('snap'), lerp(65, 820, p), lerp(444, 300, p) - 1400 * p2, lerp(630, 150, p), lerp(840, 200, p)); }
+
+  /* ===== PHONE ===== */
+  const ph = $('phone'), phOn = t >= 41.9 && t < 48.6; vis(ph, phOn);
+  if (phOn) {
+    const i = P(t, 41.95, .6, x => spr(x * 1.8)), lap = P(t, 44.95, .7, eio);
+    ph.style.transform = `translate(${lerp(0, 810 - 540, lap)}px,${(1 - i) * 1300 + lerp(0, 1015 - 860, lap)}px) scale(${lerp(1, .42, lap)})`;
+    const cd = P(t, 42.15, .5, x => spr(x * 1.8)); T($('pCard'), 0, (1 - cd) * -700);
+    const ap = t >= 42.55; const pill = $('pPill');
+    pill.textContent = ap ? 'Approved' : 'Pending'; pill.style.background = ap ? '#22a05b22' : '#f7b50033'; pill.style.color = ap ? '#167a43' : '#8a6200';
+    pill.style.transform = `scale(${ap ? lerp(1.3, 1, P(t, 42.55, .3)) : 1})`;
+    $('pAp').style.background = pressed(t, 42.55) ? '#167a43' : '#22a05b';
+    $('pN').textContent = ap ? '0 pending' : '1 pending'; $('pDP').textContent = ap ? '0' : '1';
+    const d = P(t, W('phone', 6) - .1, .45, x => spr(x * 2)); T($('pDash'), 0, (1 - d) * 160);
+  }
+
+  /* ===== LAN / OFFLINE ===== */
+  const lanOn = t >= 44.9 && t < 48.6; vis($('lan'), lanOn);
+  if (lanOn) {
+    const p = P(t, W('offline', 0) - .05, .4, x => spr(x * 2)); $('offT').firstElementChild.style.transform = `translateY(${(1 - p) * 126}px)`;
+    const b = P(t, 45.3, .7, eio); $('lanBox').style.clipPath = `inset(0 ${100 - b * 100}% 0 0 round 40px)`; $('lanLab').style.transform = `translateX(${(1 - b) * -60}px)`; $('lanLab').style.opacity = b;
+    $('lapBase').style.transform = `translateY(${(1 - P(t, 45.2, .5, eio)) * 400}px)`;
+    const r = P(t, 45.4, .45, x => spr(x * 2)); $('router').setAttribute('transform', `translate(540,${1010 + (1 - r) * 300}) scale(${r})`);
+    const ln = P(t, 45.7, .4); ['l1', 'l2'].forEach(id => { $(id).style.strokeDashoffset = -t * 60; $(id).style.opacity = ln; });
+    const cl = P(t, 45.6, .5, eio); $('cloud').setAttribute('transform', `translate(540,${620 - (1 - cl) * 300})`);
+    $('upl').style.opacity = cl; $('upl').style.strokeDashoffset = -t * 40;
+    const cut = P(t, W('offline', 2) - .05, .3, x => spr(x * 2)); $('cut').setAttribute('transform', `translate(540,780) scale(${cut})`);
+    $('upl').setAttribute('y2', lerp(900, 740, cut)); $('upl').setAttribute('y1', 690);
+    $('lanSvg').style.transform = ''; const out = P(t, 47.85, .75, eio); $('lan').style.transform = `translateX(${-out * 300}px)`;
+  }
+
+  /* ===== MAC ===== */
+  const mac = $('mac'), mOn = t >= 48.9 && t < 60.6; vis(mac, mOn);
+  if (mOn) {
+    const m = P(t, 48.9, .55, eio), endC = P(t, 59.95, .55, eio);
+    rect(mac, lerp(1410, 1120, m), lerp(640, 380, m), lerp(420, 1000, m), lerp(520, 960, m)); mac.style.borderRadius = lerp(40, 22, m) + 'px';
+    // collapse into the cursor at the end
+    const cp = curPos(t); mac.style.transformOrigin = `${cp[0] - lerp(1410, 1120, m)}px ${cp[1] - lerp(640, 380, m)}px`;
+    mac.style.transform = `scale(${1 - endC})`;
+    macScene(t);
+  }
+
+  /* ===== floating labels default off ===== */
+
+  /* ===== END ===== */
+  const enOn = t >= 59.9; vis($('end'), enOn);
+  if (enOn) {
+    const r = P(t, 60.25, 1.0, eio); const lo = $('logo');
+    lo.style.clipPath = `circle(${r * 1100}px at 343.7px 546.7px)`;
+    lo.style.transform = `scale(${lerp(1.12, 1, P(t, 60.25, 3, eio))})`; lo.style.transformOrigin = '343.7px 546.7px';
+    const e1 = P(t, W('end', 3) - .1, .45, x => spr(x * 2)); $('e1').firstElementChild.style.transform = `translateY(${(1 - e1) * 56}px)`;
+    const e2 = P(t, W('end', 5) - .1, .5, x => spr(x * 1.8)); vis($('e2'), t > W('end', 5) - .1);
+    $('e2').style.transform = `translate(-50%,-50%) scale(${lerp(.3, 1, e2)})`; $('e2').style.clipPath = `inset(0 round 50px)`;
+    $('e2').style.boxShadow = `0 0 0 ${10 * Math.max(0, Math.sin((t - 63.2) * Math.PI * 2)) * P(t, 63.6, .3)}px #F7B50040`;
+  }
+
+  /* ===== CURSOR ===== */
+  const cu = $('cursor'), cOn = t >= 2.5 && t < 61.4; vis(cu, cOn);
+  if (cOn) {
+    const [x, y] = curPos(t); let [X, Y] = toScr(x, y);
+    let sz = .75 + .25 * s;
+    if (t < 3.6) sz *= lerp(1, 2.3, P(t, 2.55, .55, eio)) * lerp(1, 1 / 2.3, P(t, W('two', 3) - .05, .4, eio));
+    let cl = 0; for (const c of CLICKS) cl = Math.max(cl, Math.exp(-Math.pow((t - c) / .07, 2)));
+    sz *= 1 - .3 * cl;
+    if (t >= 59.9) { const p = endP; X = lerp(X, 540, p); Y = lerp(Y, 820, p); sz *= lerp(1, 1.25, p); cu.style.opacity = 1 - P(t, 60.9, .4, x => x); }
+    else cu.style.opacity = 1;
+    cu.style.transform = `translate(${X}px,${Y}px) scale(${sz}) rotate(${t > 59.9 ? 90 * endP : 0}deg)`;
+    vis($('eye'), t > 23.6 && t < 25.4);
+  }
+  // key badge (Alt / ⌘)
+  const kb = $('keyb'); let ktxt = '', kt0 = 0;
+  if (t > 16.85 && t < 17.5) { ktxt = 'Alt + click · solo'; kt0 = 16.85; }
+  if (t > 29.45 && t < 30.6) { ktxt = '⌘ + click · load selection'; kt0 = 29.45; }
+  if (t > 17.55 && t < 18.6) { ktxt = 'drag · print order'; kt0 = 17.55; }
+  vis(kb, !!ktxt);
+  if (ktxt) { kb.textContent = ktxt; const [x, y] = toScr(...curPos(t)); const p = P(t, kt0, .3, x => spr(x * 2)); kb.style.left = (x + 40) + 'px'; kb.style.top = (y + 30) + 'px'; kb.style.transform = `scale(${p})`; kb.style.transformOrigin = '0 0'; }
+
+  /* ===== TAG ===== */
+  const tg = $('tag'), ids = TL.scenes.map(s => s.id); let ci = ids.indexOf(sc.id);
+  const tagOn = TAGS[sc.id] !== undefined; vis(tg, tagOn || (t > 3 && t < 60.3));
+  if (t >= 3) {
+    const cur = TAGS[sc.id] || TAGS.ocr, prevId = ids[ci - 1], prev = TAGS[prevId] || '';
+    const p = P(t, sc.start, .4, eio);
+    $('tagA').textContent = prev; $('tagB').textContent = cur;
+    $('tagA').style.transform = `translateY(${-p * 64}px)`; $('tagB').style.transform = `translateY(${(1 - p) * 64}px)`;
+    const wA = $('tagA').offsetWidth, wB = $('tagB').offsetWidth, w = prev ? lerp(wA, wB, p) : wB;
+    const intro = P(t, 3.05, .45, x => spr(x * 2)), outT = P(t, 59.95, .35, eio);
+    tg.style.width = w * intro * (1 - outT) + 'px'; tg.style.transform = `translateX(-50%) translateY(${(1 - intro) * -40}px)`;
+  }
+
+  /* ===== CAPTIONS ===== */
+  const cap = $('cap'); const c = CH.find(c => t >= c.s0 && t < c.e0);
+  if (!c) cap.innerHTML = '';
+  else cap.innerHTML = c.map(w => { const p = P(t, w.s - .04, .22, x => spr(x * 2)); const on = t >= w.s - .04 && t < w.e + .05;
+      return `<span style="opacity:${clamp(p * 2.5)};transform:translateY(${(1 - p) * 34}px) scale(${lerp(.75, 1, p)});color:${on ? '#F7B500' : '#fff'}">${w.t}</span>`; }).join('');
+};
+
+function curPos(t) { return track(CUR, t, [540, 730]); }
+
+/* ---------- viewer ---------- */
+function viewer(t, toScr) {
+  // plates arriving
+  const order0 = [0, 1, 2, 3, 4];
+  const lay = order0.map(i => { const p = P(t, W('stack', 0) + i * .28, .55, eio); return { i, a: clamp(p * 1.5), dx: (1 - p) * 700, dy: 0 }; });
+  if (t > 16.36 && t < 16.76) lay[1].a = 0;
+  if (t > 16.95 && t < 17.48) lay.forEach(l => { if (l.i !== 3) l.a = 0; });
+  const [z, cxv, cyv] = track(VZ, t, [1, 600, 800]);
+  const flip = P(t, 20.2, .55, eio) - P(t, 23.0, .45, eio), mx = Math.cos(Math.PI * flip);
+  const v = { z, cx: cxv, cy: cyv, mx };
+  const blinkOn = t > 35.35 && t < 37.3, proofNow = blinkOn && Math.floor((t - 35.35) / .25) % 2 === 1;
+  const src = proofNow ? IMG.proof : compose(lay);
+  drawView(cvx, 1360, 1760, src, v, (ctx, k) => {
+    // trapping overlay + scan
+    if (t > 31.9 && t < 35.1) {
+      const sy = lerp(0, 1600, P(t, 31.9, .7, x => x));
+      if (t < 32.65) { ctx.fillStyle = '#F7B500'; ctx.fillRect(-50, sy - 6 / k * 2, 1300, 6 / k * 2); }
+      if (sy > 1262) { ctx.globalAlpha = (1 - .7 * P(t, 33.1, .5)) * P(t, 32.35, .2); ctx.drawImage(IMG.trap, 0, 0); ctx.globalAlpha = 1; }
+      if (t > 33.4) { ctx.strokeStyle = '#e2574c'; ctx.lineWidth = 3 / k * 2; ctx.setLineDash([8 / k, 6 / k]); ctx.strokeRect(470, 1266.5, 100, 7); ctx.setLineDash([]); }
+    }
+    if (t > 29.7 && t < 31.6) ctx.drawImage(Math.floor(t * 8) % 2 ? IMG.ants1 : IMG.ants0, 0, 0);
+    // ruler
+    if (t > 25.75 && t < 27.05) {
+      const p = P(t, 25.8, .8, eio), x0 = 830, x1 = lerp(830, 1120, p), y = 1345;
+      ctx.strokeStyle = '#F7B500'; ctx.lineWidth = 4 / k * 2; ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y);
+      ctx.moveTo(x0, y - 14); ctx.lineTo(x0, y + 14); ctx.moveTo(x1, y - 14); ctx.lineTo(x1, y + 14); ctx.stroke();
+    }
+    if (t > 36.1 && t < 37.6) { const p = P(t, 36.1, .35, eio); ctx.strokeStyle = '#e2574c'; ctx.lineWidth = 6 / k * 2; const r = lerp(260, 125, p); ctx.strokeRect(1010 - r, 195 - r, r * 2, r * 2); }
+  });
+  // zoom label + scroll bars
+  $('zl').textContent = Math.round(z * 52.5) + '%';
+  const sbOn = z > 1.05; vis($('sbV'), sbOn); vis($('sbH'), sbOn);
+  if (sbOn) { const f = 1 / (z * .9); const tv = $('sbV').firstElementChild, th = $('sbH').firstElementChild;
+    tv.style.width = '10px'; tv.style.height = 860 * f + 'px'; tv.style.top = (cyv / 1600) * 860 * (1 - f) + 'px';
+    th.style.height = '10px'; th.style.width = 660 * f + 'px'; th.style.left = (cxv / 1200) * 660 * (1 - f) + 'px'; }
+  // flip squash
+  $('bView').textContent = flip > .5 ? 'View: Reverse (engraver)' : 'View: Surface (normal)';
+  $('bView').className = 'btn' + (flip > .5 ? ' on' : '');
+  $('bDen').className = 'btn' + (t > 23.6 && t < 25.4 ? ' on' : ''); $('bRul').className = 'btn' + (t > 25.4 && t < 27.0 ? ' on' : '');
+  $('bCmp').className = 'btn' + (t > 35.2 && t < 37.4 ? ' on' : ''); $('bSub').className = 'btn pri' + (pressed(t, 40.22) ? ' on' : '');
+  // compare bar
+  const cb = P(t, 35.22, .3, eio) - P(t, 37.3, .3, eio); vis($('cmpBar'), cb > 0); T($('cmpBar'), 0, (cb - 1) * 60);
+  vis($('blinkLab'), blinkOn); $('blinkLab').textContent = proofNow ? 'PROOF JPEG' : 'PLATES'; $('blinkLab').style.color = proofNow ? '#F7B500' : '#fff';
+  // layer rows
+  const reo = P(t, 17.7, .65, eio);
+  const pos = [0, 1, 2, 3, 4].map(i => i === 3 ? lerp(3, 0, reo) : i < 3 ? i + reo : 4);
+  for (let i = 0; i < 5; i++) {
+    const r = $('l' + i), p = P(t, W('stack', 0) + i * .28, .45, x => spr(x * 2));
+    r.style.top = (70 + pos[i] * 66) + 'px'; T(r, (1 - p) * 330, 0, i === 3 && reo > 0 && reo < 1 ? 1.04 : 1);
+    r.style.zIndex = i === 3 ? 2 : 1; r.style.borderColor = (i === 3 && t > 16.95 && t < 18.5) || (i === 3 && t > 29.6 && t < 31.6) ? '#F7B500' : '';
+    $('q' + i).textContent = Math.round(pos[i]) + 1;
+    $('k' + i).className = 'ck' + (lay[i].a === 0 && t > 16 ? ' off' : '');
+  }
+  $('selS').textContent = t > 29.7 && t < 31.6 ? 'Selection: Black plate (⌘-click)' : '';
+  // trapping
+$('trapB').style.background = pressed(t, 31.84) ? '#F7B500' : ''; $('trapB').style.color = pressed(t, 31.84) ? '#111' : '';
+  const ts = P(t, 32.65, .3); $('trapS').textContent = t > 32.6 ? '⚠ 1 plate pair with a trapping risk.' : ''; $('trapS').style.transform = `translateY(${(1 - ts) * 20}px)`; $('trapS').style.opacity = ts;
+  // QC panel
+  const q = P(t, 37.45, .5, eio); vis($('qc'), q > 0); T($('qc'), (1 - q) * 330, 0);
+  if (q > 0) {
+    const name = 'Ravi'; const n = Math.floor(clamp((t - 37.62) / .3) * name.length); $('qcName').innerHTML = name.slice(0, n) + (t < 38 && Math.floor(t * 4) % 2 ? '|' : '');
+    [38.02, 38.17, 38.32, 38.47].forEach((tc, i) => { const on = t >= tc; const k = $('qk' + i); k.textContent = on ? '✓' : ''; k.style.background = on ? '#4caf7d' : ''; k.style.borderColor = on ? '#4caf7d' : '';
+      k.style.transform = `scale(${on ? lerp(1.4, 1, P(t, tc, .2)) : 1})`; });
+    $('qcSave').style.background = pressed(t, 38.72) ? '#F7B500' : ''; $('qcSave').style.color = pressed(t, 38.72) ? '#111' : '';
+    const f = P(t, 38.9, .45, x => spr(x * 2)); $('qcFile').style.transform = `translateY(${(1 - f) * -40}px) scale(${lerp(.8, 1, f)})`; $('qcFile').style.opacity = clamp(f * 2);
+  }
+  // floating readout / labels (in stage coords)
+  const ro = $('readout'), roOn = t > 23.9 && t < 25.45; vis(ro, roOn);
+  if (roOn) { const [x, y] = curPos(t); const p = P(t, 23.92, .3, x => spr(x * 2));
+    ro.style.left = (x + 40) + 'px'; ro.style.top = (y - 20) + 'px'; ro.style.transformOrigin = '-40px 20px'; ro.style.transform = `scale(${p})`;
+    const B = t < 24.45 ? [0, 100, 100, 0, 0] : [0, 22, 100, 0, 0]; const tot = B[0] + B[1] + B[2] + B[3];
+    ro.innerHTML = `<span style="color:#9aa1ab">DENSITY · 5×5 px</span>\nCyan     ${String(B[0]).padStart(3)}%\nMagenta  ${String(B[1]).padStart(3)}%\nYellow   ${String(B[2]).padStart(3)}%\nBlack    ${String(B[3]).padStart(3)}%\n<b style="color:#F7B500">Total    ${String(tot).padStart(3)}%</b>`; }
+  const rl = $('rulerLab'), rlOn = t > 25.85 && t < 27.05; vis(rl, rlOn);
+  if (rlOn) { const p = P(t, 25.8, .8, eio); const [x, y] = s2s(lerp(830, 1120, p), 1345, { cx: 600, cy: 800, z: 1, mx: 1 });
+    rl.textContent = (lerp(0, 290, p) / 200 * 25.4).toFixed(1) + ' mm'; rl.style.left = (x - 60) + 'px'; rl.style.top = (y - 70) + 'px'; }
+  const gl = $('gapLab'), glOn = t > 33.6 && t < 35.05; vis(gl, glOn);
+  if (glOn) { const [x, y] = s2s(520, 1270, v); const p = P(t, 33.6, .35, x => spr(x * 2)); gl.style.left = (x - 190) + 'px'; gl.style.top = (y + 40) + 'px'; gl.style.transform = `scale(${p})`; gl.style.transformOrigin = '50% 0'; }
+  const sl = $('starLab'), slOn = t > 36.25 && t < 37.55; vis(sl, slOn);
+  if (slOn) { const [x, y] = s2s(1010, 190, v); const p = P(t, 36.25, .35, x => spr(x * 2)); sl.style.left = (x - 230) + 'px'; sl.style.top = (y + 80) + 'px'; sl.style.transform = `scale(${p})`; }
+}
+
+/* ---------- mac ---------- */
+function macScene(t) {
+  const big = $('mBig');
+  const intro = t < 50.9;
+  vis(big, intro);
+  if (intro) {
+    const p1 = P(t, W('mac', 2) + .05, .4, x => spr(x * 2)), p2 = P(t, W('mac', 5) - .05, .4, x => spr(x * 2)), out = P(t, 50.4, .45, eio);
+    big.style.top = lerp(330, 10, out) + 'px'; big.style.fontSize = lerp(100, 22, out) + 'px'; big.style.opacity = 1 - out;
+    big.innerHTML = `<div style="overflow:hidden;height:1.1em"><div style="transform:translateY(${(1 - p1) * 110}%)">Proof Checker</div></div><div style="overflow:hidden;height:1.1em;color:#F7B500"><div style="transform:translateY(${(1 - p2) * 110}%)">for Mac</div></div>`;
+  }
+  $('mTi').style.opacity = P(t, 50.6, .3);
+  // drop zone + chips
+  const dz = P(t, 50.6, .45, eio) - P(t, 53.7, .4, eio); vis($('drop'), dz > 0); T($('drop'), 0, (1 - dz) * 60, lerp(.94, 1, dz)); $('drop').style.opacity = dz;
+  const CHIPS = [['cPDF', W('macfeat', 2), 320], ['cTIF', W('macfeat', 3), 500], ['cPSD', W('macfeat', 5), 680]];
+  CHIPS.forEach(([id, tc, x], i) => { const el = $(id), p = P(t, tc - .25, .45, x => spr(x * 1.8)), out = P(t, 53.55, .45, eio);
+    vis(el, t > tc - .3 && out < 1); el.style.left = lerp(x, 500, out) + 'px'; el.style.top = lerp(-120, 470, p) + 'px'; T(el, 0, 0, lerp(1, .2, out), lerp(-14 + i * 12, 0, p)); });
+  // compare panes
+  const sp = P(t, 53.6, .55, x => spr(x * 1.8)), mg = P(t, W('macfeat', 6) + .25, .55, eio);
+  const pa = $('paA'), pb = $('paB'); vis(pa, sp > 0); vis(pb, sp > 0); vis($('lbA'), sp > 0); vis($('lbB'), sp > 0);
+  if (sp > 0) {
+    const A = [lerp(60, 230, mg), 150 - mg * 40, lerp(420, 540, mg), lerp(560, 720, mg)], B = [lerp(520, 230, mg), 150 - mg * 40, lerp(420, 540, mg), lerp(560, 720, mg)];
+    const blink = t > W('macfeat', 6) + .8 && t < 56.0, showA = blink ? Math.floor((t - W('macfeat', 6) - .8) / .25) % 2 === 0 : false;
+    rect(pa, ...A); rect(pb, ...B); T(pa, 0, (1 - sp) * 500); T(pb, 0, (1 - sp) * 500);
+    pa.style.zIndex = showA ? 3 : 2; pb.style.zIndex = showA ? 2 : 3;
+    const la = $('lbA'), lb = $('lbB'); la.style.left = A[0] + 'px'; la.style.top = (A[1] - 40) + 'px'; lb.style.left = (B[0] + B[2]) + 'px'; lb.style.top = (B[1] - 40) + 'px';
+    lb.style.transform = 'translateX(-100%)'; la.style.color = showA || !blink ? '#F7B500' : '#555a63'; lb.style.color = !showA || !blink ? '#edeff2' : '#555a63';
+    la.style.opacity = lb.style.opacity = sp;
+    // change box around 'Net Wt. 105 g' (src 250,1374 → 585,1425 in the merged pane)
+    const bx = 230 + 250 * .45 - 12, by = 110 + 1360 * .45 - 10, bw = (590 - 250) * .45 + 24, bh = (1428 - 1360) * .45 + 20;
+    const b = P(t, W('macfeat', 12) - .05, .45, x => spr(x * 2)); vis($('chgBox'), b > 0); vis($('chgLab'), b > 0);
+    rect($('chgBox'), bx - (1 - b) * 60, by - (1 - b) * 40, bw + (1 - b) * 120, bh + (1 - b) * 80); $('chgBox').style.opacity = b; $('chgBox').style.zIndex = 5;
+    $('chgLab').style.left = bx + 'px'; $('chgLab').style.top = (by - 40) + 'px'; $('chgLab').style.transform = `scale(${b})`; $('chgLab').style.transformOrigin = '0 100%'; $('chgLab').style.zIndex = 5;
+    // OCR scan + card
+    const sc = P(t, 57.6, .6, x => x); vis($('scanM'), t > 57.6 && t < 58.25); rect($('scanM'), bx + sc * bw - 3, by - 8, 6, bh + 16); $('scanM').style.zIndex = 6; $('scanM').style.width = '6px';
+    const oc = P(t, W('ocr', 3) - .1, .5, x => spr(x * 2)); vis($('ocrCard'), oc > 0); $('ocrCard').style.transform = `translateY(${(1 - oc) * 140}px)`; $('ocrCard').style.zIndex = 7; $('ocrCard').style.left = '200px'; $('ocrCard').style.top = '760px'; $('ocrCard').style.width = '600px';
+    const ob = P(t, W('ocr', 5) - .05, .35, x => spr(x * 2)); $('ocrBadge').style.transform = `scale(${ob})`;
+  } else { vis($('chgBox'), 0); vis($('chgLab'), 0); vis($('scanM'), 0); vis($('ocrCard'), 0); }
+}
+
+/* ---------- boot ---------- */
+(async () => {
+  await Promise.all(toLoad.map(([k, src]) => new Promise(r => { const im = new Image(); im.onload = () => { IMG[k] = im; r(); }; im.src = src; })));
+  await document.fonts.load('900 100px M'); await document.fonts.load('600 20px PS'); await document.fonts.ready;
+  await Promise.all([...document.images].map(im => im.decode().catch(() => {})));
+  buildTints(); buildDom(); plan();
+  window.seek(0); window.ready = true;
+})();
+</script></body></html>

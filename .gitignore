@@ -1,3 +1,4 @@
 node_modules/
 teaser/out/seg*.mp4
 teaser/out/segs.txt
+teaser/reel/out/

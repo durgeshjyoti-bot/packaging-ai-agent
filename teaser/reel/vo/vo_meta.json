@@ -1,0 +1,906 @@
+[
+ {
+  "id": "hook",
+  "text": "One wrong plate, and the whole print run is scrap.",
+  "dur": 2.511,
+  "words": [
+   {
+    "w": "One",
+    "s": 0.0,
+    "e": 0.22
+   },
+   {
+    "w": "wrong",
+    "s": 0.22,
+    "e": 0.46
+   },
+   {
+    "w": "plate,",
+    "s": 0.46,
+    "e": 0.76
+   },
+   {
+    "w": "and",
+    "s": 1.1,
+    "e": 1.16
+   },
+   {
+    "w": "the",
+    "s": 1.16,
+    "e": 1.26
+   },
+   {
+    "w": "whole",
+    "s": 1.26,
+    "e": 1.46
+   },
+   {
+    "w": "print",
+    "s": 1.46,
+    "e": 1.66
+   },
+   {
+    "w": "run",
+    "s": 1.66,
+    "e": 1.84
+   },
+   {
+    "w": "is",
+    "s": 1.84,
+    "e": 2.0
+   },
+   {
+    "w": "scrap.",
+    "s": 2.0,
+    "e": 2.26
+   }
+  ]
+ },
+ {
+  "id": "two",
+  "text": "So I built two tools that catch it, before it hits the press.",
+  "dur": 3.023,
+  "words": [
+   {
+    "w": "So",
+    "s": 0.0,
+    "e": 0.14
+   },
+   {
+    "w": "I",
+    "s": 0.14,
+    "e": 0.26
+   },
+   {
+    "w": "built",
+    "s": 0.26,
+    "e": 0.42
+   },
+   {
+    "w": "two",
+    "s": 0.42,
+    "e": 0.7
+   },
+   {
+    "w": "tools",
+    "s": 0.7,
+    "e": 1.0
+   },
+   {
+    "w": "that",
+    "s": 1.0,
+    "e": 1.18
+   },
+   {
+    "w": "catch",
+    "s": 1.18,
+    "e": 1.42
+   },
+   {
+    "w": "it",
+    "s": 1.42,
+    "e": 1.7
+   },
+   {
+    "w": "before",
+    "s": 1.7,
+    "e": 2.1
+   },
+   {
+    "w": "it",
+    "s": 2.1,
+    "e": 2.24
+   },
+   {
+    "w": "hits",
+    "s": 2.24,
+    "e": 2.4
+   },
+   {
+    "w": "the",
+    "s": 2.4,
+    "e": 2.58
+   },
+   {
+    "w": "press.",
+    "s": 2.58,
+    "e": 2.8
+   }
+  ]
+ },
+ {
+  "id": "intro",
+  "text": "Meet TIFF Plate Checker.",
+  "dur": 1.354,
+  "words": [
+   {
+    "w": "Meet",
+    "s": 0.0,
+    "e": 0.28
+   },
+   {
+    "w": "TIFF",
+    "s": 0.28,
+    "e": 0.6
+   },
+   {
+    "w": "Plate",
+    "s": 0.6,
+    "e": 0.8
+   },
+   {
+    "w": "Checker.",
+    "s": 0.8,
+    "e": 1.24
+   }
+  ]
+ },
+ {
+  "id": "assign",
+  "text": "Open a job folder, and every separation gets its ink colour, automatically.",
+  "dur": 4.511,
+  "words": [
+   {
+    "w": "Open",
+    "s": 0.0,
+    "e": 0.28
+   },
+   {
+    "w": "a",
+    "s": 0.28,
+    "e": 0.42
+   },
+   {
+    "w": "job",
+    "s": 0.42,
+    "e": 0.68
+   },
+   {
+    "w": "folder",
+    "s": 0.68,
+    "e": 1.1
+   },
+   {
+    "w": "and",
+    "s": 1.1,
+    "e": 1.6
+   },
+   {
+    "w": "every",
+    "s": 1.6,
+    "e": 1.9
+   },
+   {
+    "w": "separation",
+    "s": 1.9,
+    "e": 2.4
+   },
+   {
+    "w": "gets",
+    "s": 2.4,
+    "e": 2.74
+   },
+   {
+    "w": "its",
+    "s": 2.74,
+    "e": 2.94
+   },
+   {
+    "w": "ink",
+    "s": 2.94,
+    "e": 3.12
+   },
+   {
+    "w": "color",
+    "s": 3.12,
+    "e": 3.46
+   },
+   {
+    "w": "automatically.",
+    "s": 3.46,
+    "e": 4.16
+   }
+  ]
+ },
+ {
+  "id": "stack",
+  "text": "Plates stack like real ink on press. Toggle them, solo them, re-order the print sequence.",
+  "dur": 5.195,
+  "words": [
+   {
+    "w": "Plates",
+    "s": 0.0,
+    "e": 0.3
+   },
+   {
+    "w": "stack",
+    "s": 0.3,
+    "e": 0.58
+   },
+   {
+    "w": "like",
+    "s": 0.58,
+    "e": 0.8
+   },
+   {
+    "w": "real",
+    "s": 0.8,
+    "e": 1.06
+   },
+   {
+    "w": "ink",
+    "s": 1.06,
+    "e": 1.34
+   },
+   {
+    "w": "on",
+    "s": 1.34,
+    "e": 1.52
+   },
+   {
+    "w": "press.",
+    "s": 1.52,
+    "e": 1.78
+   },
+   {
+    "w": "Toggle",
+    "s": 2.66,
+    "e": 2.66
+   },
+   {
+    "w": "them,",
+    "s": 2.66,
+    "e": 2.98
+   },
+   {
+    "w": "solo",
+    "s": 3.2,
+    "e": 3.36
+   },
+   {
+    "w": "them,",
+    "s": 3.36,
+    "e": 3.74
+   },
+   {
+    "w": "reorder",
+    "s": 4.0,
+    "e": 4.26
+   },
+   {
+    "w": "the",
+    "s": 4.26,
+    "e": 4.46
+   },
+   {
+    "w": "print",
+    "s": 4.46,
+    "e": 4.6
+   },
+   {
+    "w": "sequence.",
+    "s": 4.6,
+    "e": 4.9
+   }
+  ]
+ },
+ {
+  "id": "mirror",
+  "text": "Flip to reverse, exactly how the engraver sees it.",
+  "dur": 2.775,
+  "words": [
+   {
+    "w": "Flip",
+    "s": 0.0,
+    "e": 0.18
+   },
+   {
+    "w": "to",
+    "s": 0.18,
+    "e": 0.36
+   },
+   {
+    "w": "reverse,",
+    "s": 0.36,
+    "e": 0.72
+   },
+   {
+    "w": "exactly",
+    "s": 1.08,
+    "e": 1.44
+   },
+   {
+    "w": "how",
+    "s": 1.44,
+    "e": 1.78
+   },
+   {
+    "w": "the",
+    "s": 1.78,
+    "e": 1.88
+   },
+   {
+    "w": "engraver",
+    "s": 1.88,
+    "e": 2.2
+   },
+   {
+    "w": "sees",
+    "s": 2.2,
+    "e": 2.48
+   },
+   {
+    "w": "it.",
+    "s": 2.48,
+    "e": 2.74
+   }
+  ]
+ },
+ {
+  "id": "density",
+  "text": "Read ink density anywhere. Measure in millimetres.",
+  "dur": 2.955,
+  "words": [
+   {
+    "w": "Read",
+    "s": 0.0,
+    "e": 0.24
+   },
+   {
+    "w": "ink",
+    "s": 0.24,
+    "e": 0.5
+   },
+   {
+    "w": "density",
+    "s": 0.5,
+    "e": 0.9
+   },
+   {
+    "w": "anywhere.",
+    "s": 0.9,
+    "e": 1.3
+   },
+   {
+    "w": "Measure",
+    "s": 1.88,
+    "e": 2.0
+   },
+   {
+    "w": "in",
+    "s": 2.0,
+    "e": 2.22
+   },
+   {
+    "w": "millimeters.",
+    "s": 2.22,
+    "e": 2.64
+   }
+  ]
+ },
+ {
+  "id": "zoom",
+  "text": "Zoom deep, Photoshop style, and load any plate as a selection.",
+  "dur": 3.74,
+  "words": [
+   {
+    "w": "Zoom",
+    "s": 0.0,
+    "e": 0.26
+   },
+   {
+    "w": "deep,",
+    "s": 0.26,
+    "e": 0.58
+   },
+   {
+    "w": "Photoshop",
+    "s": 0.94,
+    "e": 1.24
+   },
+   {
+    "w": "style,",
+    "s": 1.24,
+    "e": 1.66
+   },
+   {
+    "w": "and",
+    "s": 2.0,
+    "e": 2.18
+   },
+   {
+    "w": "load",
+    "s": 2.18,
+    "e": 2.38
+   },
+   {
+    "w": "any",
+    "s": 2.38,
+    "e": 2.58
+   },
+   {
+    "w": "plate",
+    "s": 2.58,
+    "e": 2.82
+   },
+   {
+    "w": "as",
+    "s": 2.82,
+    "e": 3.04
+   },
+   {
+    "w": "a",
+    "s": 3.04,
+    "e": 3.16
+   },
+   {
+    "w": "selection.",
+    "s": 3.16,
+    "e": 3.46
+   }
+  ]
+ },
+ {
+  "id": "trap",
+  "text": "One click finds trapping gaps, before the press does.",
+  "dur": 2.756,
+  "words": [
+   {
+    "w": "One",
+    "s": 0.0,
+    "e": 0.22
+   },
+   {
+    "w": "click",
+    "s": 0.22,
+    "e": 0.44
+   },
+   {
+    "w": "finds",
+    "s": 0.44,
+    "e": 0.82
+   },
+   {
+    "w": "trapping",
+    "s": 0.82,
+    "e": 1.1
+   },
+   {
+    "w": "gaps",
+    "s": 1.1,
+    "e": 1.54
+   },
+   {
+    "w": "before",
+    "s": 1.54,
+    "e": 1.94
+   },
+   {
+    "w": "the",
+    "s": 1.94,
+    "e": 2.1
+   },
+   {
+    "w": "press",
+    "s": 2.1,
+    "e": 2.28
+   },
+   {
+    "w": "does.",
+    "s": 2.28,
+    "e": 2.58
+   }
+  ]
+ },
+ {
+  "id": "blink",
+  "text": "Then blink it against the proof.",
+  "dur": 1.454,
+  "words": [
+   {
+    "w": "Then",
+    "s": 0.0,
+    "e": 0.16
+   },
+   {
+    "w": "blink",
+    "s": 0.16,
+    "e": 0.42
+   },
+   {
+    "w": "it",
+    "s": 0.42,
+    "e": 0.58
+   },
+   {
+    "w": "against",
+    "s": 0.58,
+    "e": 0.8
+   },
+   {
+    "w": "the",
+    "s": 0.8,
+    "e": 1.0
+   },
+   {
+    "w": "proof.",
+    "s": 1.0,
+    "e": 1.2
+   }
+  ]
+ },
+ {
+  "id": "qc",
+  "text": "Tick the checklist, save the Q C report, and send it for approval.",
+  "dur": 3.588,
+  "words": [
+   {
+    "w": "Tick",
+    "s": 0.0,
+    "e": 0.2
+   },
+   {
+    "w": "the",
+    "s": 0.2,
+    "e": 0.36
+   },
+   {
+    "w": "checklist,",
+    "s": 0.36,
+    "e": 0.74
+   },
+   {
+    "w": "save",
+    "s": 1.1,
+    "e": 1.32
+   },
+   {
+    "w": "the",
+    "s": 1.32,
+    "e": 1.48
+   },
+   {
+    "w": "QC",
+    "s": 1.48,
+    "e": 1.76
+   },
+   {
+    "w": "report,",
+    "s": 1.76,
+    "e": 2.18
+   },
+   {
+    "w": "and",
+    "s": 2.46,
+    "e": 2.6
+   },
+   {
+    "w": "send",
+    "s": 2.6,
+    "e": 2.76
+   },
+   {
+    "w": "it",
+    "s": 2.76,
+    "e": 2.88
+   },
+   {
+    "w": "for",
+    "s": 2.88,
+    "e": 3.04
+   },
+   {
+    "w": "approval.",
+    "s": 3.04,
+    "e": 3.32
+   }
+  ]
+ },
+ {
+  "id": "phone",
+  "text": "Prepress approves it, right from their phone.",
+  "dur": 2.154,
+  "words": [
+   {
+    "w": "Prepress",
+    "s": 0.0,
+    "e": 0.34
+   },
+   {
+    "w": "approves",
+    "s": 0.34,
+    "e": 0.66
+   },
+   {
+    "w": "it",
+    "s": 0.66,
+    "e": 0.92
+   },
+   {
+    "w": "right",
+    "s": 0.92,
+    "e": 1.3
+   },
+   {
+    "w": "from",
+    "s": 1.3,
+    "e": 1.5
+   },
+   {
+    "w": "their",
+    "s": 1.5,
+    "e": 1.64
+   },
+   {
+    "w": "phone.",
+    "s": 1.64,
+    "e": 1.92
+   }
+  ]
+ },
+ {
+  "id": "offline",
+  "text": "All offline. Nothing leaves your network.",
+  "dur": 2.311,
+  "words": [
+   {
+    "w": "All",
+    "s": 0.0,
+    "e": 0.18
+   },
+   {
+    "w": "offline,",
+    "s": 0.18,
+    "e": 0.64
+   },
+   {
+    "w": "nothing",
+    "s": 1.06,
+    "e": 1.22
+   },
+   {
+    "w": "leaves",
+    "s": 1.22,
+    "e": 1.58
+   },
+   {
+    "w": "your",
+    "s": 1.58,
+    "e": 1.76
+   },
+   {
+    "w": "network.",
+    "s": 1.76,
+    "e": 2.06
+   }
+  ]
+ },
+ {
+  "id": "mac",
+  "text": "And next: Proof Checker, for Mac.",
+  "dur": 1.876,
+  "words": [
+   {
+    "w": "And",
+    "s": 0.0,
+    "e": 0.14
+   },
+   {
+    "w": "next,",
+    "s": 0.14,
+    "e": 0.52
+   },
+   {
+    "w": "proof",
+    "s": 0.78,
+    "e": 0.88
+   },
+   {
+    "w": "checker",
+    "s": 0.88,
+    "e": 1.3
+   },
+   {
+    "w": "for",
+    "s": 1.3,
+    "e": 1.44
+   },
+   {
+    "w": "Mac.",
+    "s": 1.44,
+    "e": 1.66
+   }
+  ]
+ },
+ {
+  "id": "macfeat",
+  "text": "It opens P D F, TIFF and P S D, blinks against the approved artwork, and boxes every change.",
+  "dur": 6.17,
+  "words": [
+   {
+    "w": "It",
+    "s": 0.0,
+    "e": 0.12
+   },
+   {
+    "w": "opens",
+    "s": 0.12,
+    "e": 0.52
+   },
+   {
+    "w": "PDF,",
+    "s": 0.52,
+    "e": 1.08
+   },
+   {
+    "w": "TIFF,",
+    "s": 1.7,
+    "e": 1.82
+   },
+   {
+    "w": "and",
+    "s": 1.94,
+    "e": 2.02
+   },
+   {
+    "w": "PSD,",
+    "s": 2.02,
+    "e": 2.76
+   },
+   {
+    "w": "blinks",
+    "s": 3.22,
+    "e": 3.32
+   },
+   {
+    "w": "against",
+    "s": 3.32,
+    "e": 3.56
+   },
+   {
+    "w": "the",
+    "s": 3.56,
+    "e": 3.72
+   },
+   {
+    "w": "approved",
+    "s": 3.72,
+    "e": 4.02
+   },
+   {
+    "w": "artwork,",
+    "s": 4.02,
+    "e": 4.46
+   },
+   {
+    "w": "and",
+    "s": 4.7,
+    "e": 4.8
+   },
+   {
+    "w": "boxes",
+    "s": 4.8,
+    "e": 5.18
+   },
+   {
+    "w": "every",
+    "s": 5.18,
+    "e": 5.58
+   },
+   {
+    "w": "change.",
+    "s": 5.58,
+    "e": 5.9
+   }
+  ]
+ },
+ {
+  "id": "ocr",
+  "text": "It even reads the text, offline.",
+  "dur": 1.85,
+  "words": [
+   {
+    "w": "It",
+    "s": 0.0,
+    "e": 0.12
+   },
+   {
+    "w": "even",
+    "s": 0.12,
+    "e": 0.3
+   },
+   {
+    "w": "reads",
+    "s": 0.3,
+    "e": 0.56
+   },
+   {
+    "w": "the",
+    "s": 0.56,
+    "e": 0.72
+   },
+   {
+    "w": "text",
+    "s": 0.72,
+    "e": 1.06
+   },
+   {
+    "w": "offline.",
+    "s": 1.06,
+    "e": 1.5
+   }
+  ]
+ },
+ {
+  "id": "end",
+  "text": "Prepress Monk. Practical knowledge. Production ready. Follow for the launch.",
+  "dur": 4.011,
+  "words": [
+   {
+    "w": "PrepressMonk.",
+    "s": 0.0,
+    "e": 0.74
+   },
+   {
+    "w": "Practical",
+    "s": 0.98,
+    "e": 1.32
+   },
+   {
+    "w": "knowledge.",
+    "s": 1.32,
+    "e": 1.68
+   },
+   {
+    "w": "Production",
+    "s": 2.1,
+    "e": 2.36
+   },
+   {
+    "w": "ready.",
+    "s": 2.36,
+    "e": 2.64
+   },
+   {
+    "w": "Follow",
+    "s": 3.08,
+    "e": 3.12
+   },
+   {
+    "w": "for",
+    "s": 3.12,
+    "e": 3.4
+   },
+   {
+    "w": "the",
+    "s": 3.4,
+    "e": 3.52
+   },
+   {
+    "w": "launch.",
+    "s": 3.52,
+    "e": 3.76
+   }
+  ]
+ }
+]

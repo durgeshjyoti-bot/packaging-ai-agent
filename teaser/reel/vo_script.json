@@ -1,0 +1,19 @@
+[
+ ["hook",    "One wrong plate, and the whole print run is scrap."],
+ ["two",     "So I built two tools that catch it, before it hits the press."],
+ ["intro",   "Meet TIFF Plate Checker."],
+ ["assign",  "Open a job folder, and every separation gets its ink colour, automatically."],
+ ["stack",   "Plates stack like real ink on press. Toggle them, solo them, re-order the print sequence."],
+ ["mirror",  "Flip to reverse, exactly how the engraver sees it."],
+ ["density", "Read ink density anywhere. Measure in millimetres."],
+ ["zoom",    "Zoom deep, Photoshop style, and load any plate as a selection."],
+ ["trap",    "One click finds trapping gaps, before the press does."],
+ ["blink",   "Then blink it against the proof."],
+ ["qc",      "Tick the checklist, save the Q C report, and send it for approval."],
+ ["phone",   "Prepress approves it, right from their phone."],
+ ["offline", "All offline. Nothing leaves your network."],
+ ["mac",     "And next: Proof Checker, for Mac."],
+ ["macfeat", "It opens P D F, TIFF and P S D, blinks against the approved artwork, and boxes every change."],
+ ["ocr",     "It even reads the text, offline."],
+ ["end",     "Prepress Monk. Practical knowledge. Production ready. Follow for the launch."]
+]
