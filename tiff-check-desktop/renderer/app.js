@@ -1250,10 +1250,21 @@ $("btnTrapLocate").addEventListener("click", async () => {
   const loc = locations[trapLocationIndex % locations.length];
   trapLocationIndex = (trapLocationIndex + 1) % locations.length; // next click shows the next one
   refreshTrapLocateButton();
-  await navigateToTrapLocation(
-    loc.exampleX * (trapCommonW / trapAnalysisW),
-    loc.exampleY * (trapCommonH / trapAnalysisH)
-  );
+  // On a heavy/capped file the rebuild this triggers isn't instant - disabling
+  // the button for its duration gives a clear "this registered, hang on"
+  // instead of looking unresponsive (which otherwise invites a second/third
+  // click while the first is still in flight; navigateToTrapLocation() also
+  // guards against that directly in case something else triggers it meanwhile).
+  const btn = $("btnTrapLocate");
+  btn.disabled = true;
+  try {
+    await navigateToTrapLocation(
+      loc.exampleX * (trapCommonW / trapAnalysisW),
+      loc.exampleY * (trapCommonH / trapAnalysisH)
+    );
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 // "How do I find where the trapping is missing" - jumps the view straight to
@@ -1265,8 +1276,11 @@ $("btnTrapLocate").addEventListener("click", async () => {
 // pan/scale math applyTransform()'s fit-to-window branch and the "Fit"
 // button (see $("zoomFit")) already use.
 const TRAP_NAV_REAL_ZOOM = 1.5; // a close, deliberately-zoomed-in look at the flagged spot (150% of true file pixels)
+let trapNavToken = 0;
 async function navigateToTrapLocation(commonX, commonY) {
+  const myToken = ++trapNavToken;
   if (state.cropMode) await switchViewMode(rebuildWholeFileContent);
+  if (myToken !== trapNavToken) return; // a newer navigation started while this one was switching view modes
   const stageRect = stage.getBoundingClientRect();
   state.scale = clamp(TRAP_NAV_REAL_ZOOM * state.cropScale, 0.02, 400);
   state.panX = stageRect.width / 2 - commonX * state.scale;
@@ -1277,7 +1291,30 @@ async function navigateToTrapLocation(commonX, commonY) {
 
 function drawTrapBitmap(bitmap) {
   const overlay = $("trapOverlayCanvas");
-  if (!bitmap || state.cropMode || state.rotation !== 0) { overlay.style.display = "none"; return; }
+  if (!bitmap || state.rotation !== 0) { overlay.style.display = "none"; return; }
+  // In crop mode mainCanvas only shows a native-resolution sub-region of the
+  // file (state.cropBounds, in true file pixels), not the whole-file space
+  // the bitmap was analyzed in - so instead of hiding the overlay entirely
+  // here (which is what made "Show me where" navigate you to a flagged spot
+  // and then show nothing explaining why, since navigating zooms in close
+  // enough that a heavy/capped job almost always re-enters crop mode right
+  // after), crop the bitmap to whatever part of it falls inside the current
+  // crop window and stretch just that piece to fill the overlay - same idea
+  // as the whole-file upscale below, with an extra crop step first.
+  const ref = state.plates[0];
+  if (state.cropMode) {
+    if (!ref || !trapAnalysisW || !trapAnalysisH || !state.cropBounds) { overlay.style.display = "none"; return; }
+    const fx = trapAnalysisW / ref.width, fy = trapAnalysisH / ref.height;
+    const { x0, y0, x1, y1 } = state.cropBounds;
+    const sx0 = clamp(x0 * fx, 0, bitmap.width), sy0 = clamp(y0 * fy, 0, bitmap.height);
+    const sx1 = clamp(x1 * fx, 0, bitmap.width), sy1 = clamp(y1 * fy, 0, bitmap.height);
+    const sw = sx1 - sx0, sh = sy1 - sy0;
+    if (sw <= 0 || sh <= 0) { overlay.style.display = "none"; return; } // nothing flagged inside the current crop window
+    overlay.width = x1 - x0; overlay.height = y1 - y0;
+    overlay.getContext("2d").drawImage(bitmap, sx0, sy0, sw, sh, 0, 0, overlay.width, overlay.height);
+    overlay.style.display = "block";
+    return;
+  }
   overlay.width = trapCommonW; overlay.height = trapCommonH;
   overlay.getContext("2d").drawImage(bitmap, 0, 0, trapCommonW, trapCommonH); // upscales if the analysis ran downsampled
   overlay.style.display = "block";
