@@ -1050,13 +1050,13 @@ const cropWorker = new Worker("crop-worker.js");
 let cropWorkerNextJobId = 1;
 const cropWorkerPending = new Map();
 cropWorker.onmessage = (e) => {
-  const { jobId, bitmap, bitmapA, bitmapB, pairs, overviewBitmap, worstExample, neighborCount, riskCount, exampleX, exampleY } = e.data;
+  const { jobId, bitmap, bitmapA, bitmapB, pairs, overviewBitmap, worstExample, neighborCount, riskCount, exampleX, exampleY, neighbors } = e.data;
   const pending = cropWorkerPending.get(jobId);
   cropWorkerPending.delete(jobId);
   if (!pending) return;
   if (pairs) pending.resolve({ pairs, overviewBitmap, worstExample });
   else if (bitmapA) pending.resolve({ bitmapA, bitmapB });
-  else if (neighborCount !== undefined) pending.resolve({ bitmap, riskCount, neighborCount, exampleX, exampleY });
+  else if (neighborCount !== undefined) pending.resolve({ bitmap, riskCount, neighborCount, exampleX, exampleY, neighbors });
   else pending.resolve(bitmap);
 };
 function tintCropOnWorker(cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows) {
@@ -1195,6 +1195,8 @@ let trapAnalysisW = 0, trapAnalysisH = 0; // the (possibly downsampled) resoluti
 let trapRunToken = 0;
 let trapPlateHighlightToken = 0;
 let trapHasRun = false;
+let trapPlateNeighbors = []; // per-neighbor example locations for the currently-selected plate - see "trap-plate" in crop-worker.js
+let trapLocationIndex = 0; // which flagged location "Show me where" shows next
 
 function resetTrapCheck() {
   trapRunToken++; // invalidate any run still in flight
@@ -1206,10 +1208,53 @@ function resetTrapCheck() {
   trapCommonW = 0; trapCommonH = 0;
   trapAnalysisW = 0; trapAnalysisH = 0;
   trapHasRun = false;
+  trapPlateNeighbors = [];
+  trapLocationIndex = 0;
   state.trapResults = [];
   $("trapStatus").textContent = "Not run yet.";
   refreshTrapOverlayVisibility();
+  refreshTrapLocateButton();
 }
+
+// The list of jumpable flagged locations for whatever's currently showing -
+// every pair for the overview, or just this plate's own neighbors once one
+// is selected - each entry already carries an exampleX/exampleY in the
+// worker's analysis-pixel space (see analyzeTrapping()/the "trap-plate"
+// handler in crop-worker.js).
+function currentTrapLocations() {
+  return state.selectionPlateId ? trapPlateNeighbors : state.trapResults;
+}
+
+// Shows/hides and labels the "Show me where" button - an explicit, repeatable
+// way to actually see a flagged spot on demand (not just once, automatically,
+// right after running the check or selecting a plate), since a real job can
+// have many flagged locations scattered across a large, repeated layout.
+function refreshTrapLocateButton() {
+  const btn = $("btnTrapLocate");
+  if (!btn) return;
+  const locations = currentTrapLocations();
+  if (!trapHasRun || locations.length === 0) {
+    btn.style.display = "none";
+    return;
+  }
+  btn.style.display = "block";
+  if (trapLocationIndex >= locations.length) trapLocationIndex = 0;
+  btn.textContent = locations.length === 1
+    ? "Show me where"
+    : `Show me where (${trapLocationIndex + 1}/${locations.length})`;
+}
+
+$("btnTrapLocate").addEventListener("click", async () => {
+  const locations = currentTrapLocations();
+  if (locations.length === 0 || !trapAnalysisW) return;
+  const loc = locations[trapLocationIndex % locations.length];
+  trapLocationIndex = (trapLocationIndex + 1) % locations.length; // next click shows the next one
+  refreshTrapLocateButton();
+  await navigateToTrapLocation(
+    loc.exampleX * (trapCommonW / trapAnalysisW),
+    loc.exampleY * (trapCommonH / trapAnalysisH)
+  );
+});
 
 // "How do I find where the trapping is missing" - jumps the view straight to
 // a concrete flagged spot instead of leaving the operator to hunt across a
@@ -1254,8 +1299,11 @@ async function runTrapCheck() {
   if (trapPlateBitmap) trapPlateBitmap.close();
   trapOverviewBitmap = null; trapPlateBitmap = null;
   state.trapResults = [];
+  trapPlateNeighbors = [];
+  trapLocationIndex = 0;
   trapHasRun = false;
   refreshTrapOverlayVisibility();
+  refreshTrapLocateButton();
 
   let eligible = state.plates.filter(p => !p.isComposite && p.colorKind !== "varnish");
   if (eligible.length < 2) {
@@ -1301,9 +1349,11 @@ async function runTrapCheck() {
     if (state.selectionPlateId) await updateTrapHighlightForSelection();
     else refreshTrapOverlayVisibility();
     statusEl.textContent = describeTrapStatus();
+    refreshTrapLocateButton();
     // Jump straight to a real example of the worst flagged risk, rather than
     // leaving the operator to hunt for a highlight that may be nowhere near
     // the current view - directly answers "where is the missing trapping".
+    // "Show me where" (above) lets them step through every other one too.
     if (!state.selectionPlateId && worstExample && worstExample.x >= 0) {
       await navigateToTrapLocation(worstExample.x * (commonW / w), worstExample.y * (commonH / h));
     }
@@ -1336,8 +1386,11 @@ function describeTrapStatus() {
 async function updateTrapHighlightForSelection() {
   if (!trapHasRun) return;
   if (!state.selectionPlateId) {
+    trapPlateNeighbors = [];
+    trapLocationIndex = 0;
     if ($("trapStatus")) $("trapStatus").textContent = describeTrapStatus();
     refreshTrapOverlayVisibility();
+    refreshTrapLocateButton();
     return;
   }
   const myToken = ++trapPlateHighlightToken;
@@ -1346,11 +1399,15 @@ async function updateTrapHighlightForSelection() {
   if (myToken !== trapPlateHighlightToken) { if (result.bitmap) result.bitmap.close(); return; }
   if (trapPlateBitmap) trapPlateBitmap.close();
   trapPlateBitmap = result.bitmap; // null if the worker's cache no longer matches this job - falls back to hidden
+  trapPlateNeighbors = result.neighbors || [];
+  trapLocationIndex = 0;
   refreshTrapOverlayVisibility();
   if ($("trapStatus")) $("trapStatus").textContent = describeTrapStatus();
+  refreshTrapLocateButton();
   // Same "jump to a concrete example" treatment as the overview (see
   // runTrapCheck()) - selecting a plate that does have risk should show
-  // where, not just confirm that it has some.
+  // where, not just confirm that it has some. "Show me where" (above) steps
+  // through the rest of this plate's own flagged neighbors too.
   if (result.exampleX >= 0 && trapAnalysisW) {
     await navigateToTrapLocation(
       result.exampleX * (trapCommonW / trapAnalysisW),
@@ -1466,13 +1523,24 @@ function evaluateCropMode() {
     return;
   }
   if (state.cropMode) {
-    const inside = vb.x0 >= state.cropBounds.x0 && vb.x1 <= state.cropBounds.x1 &&
-      vb.y0 >= state.cropBounds.y0 && vb.y1 <= state.cropBounds.y1;
-    if (inside) return; // current crop already safely covers the view
+    // Require a real buffer on every side, not just technically-still-inside -
+    // waiting until the viewport has fully exited the loaded region means the
+    // very next rebuild starts only once there's nothing left to show, so the
+    // user sees the gap while it computes. Requiring at least half a
+    // viewport's worth of margin left on each side means a rebuild kicks off
+    // (see below) WHILE the current region can still cover the screen,
+    // giving it a head start to finish before the old margin actually runs
+    // out under ordinary panning speed - the periodic scrollbar catch-up
+    // timer and this same check firing again shortly after still cover a
+    // faster pan that outruns even this head start.
+    const bufX = Math.max(1, viewW) * 0.5, bufY = Math.max(1, viewH) * 0.5;
+    const safelyInside = vb.x0 - state.cropBounds.x0 >= bufX && state.cropBounds.x1 - vb.x1 >= bufX &&
+      vb.y0 - state.cropBounds.y0 >= bufY && state.cropBounds.y1 - vb.y1 >= bufY;
+    if (safelyInside) return;
   }
   const ref = state.plates[0];
   const cx = (vb.x0 + vb.x1) / 2, cy = (vb.y0 + vb.y1) / 2;
-  const MARGIN = 2; // build bigger than the viewport so minor panning doesn't immediately re-trigger
+  const MARGIN = 3; // build bigger than the viewport so minor panning doesn't immediately re-trigger
   const halfW = Math.min(Math.max(viewW, 20) * MARGIN / 2, CANVAS_SAFE_DIM / 2);
   const halfH = Math.min(Math.max(viewH, 20) * MARGIN / 2, CANVAS_SAFE_DIM / 2);
   const x0 = Math.max(0, Math.round(cx - halfW)), x1 = Math.min(ref.width, Math.round(cx + halfW));
@@ -2126,7 +2194,8 @@ function scrollbarPanAlong(axisInfo, wantedDelta) {
 let scrollbarCatchupTimer = null;
 function startScrollbarCatchup() {
   stopScrollbarCatchup();
-  scrollbarCatchupTimer = setInterval(evaluateCropMode, 250);
+  evaluateCropMode(); // a head start right away, before the first interval tick
+  scrollbarCatchupTimer = setInterval(evaluateCropMode, 120);
 }
 function stopScrollbarCatchup() {
   if (scrollbarCatchupTimer) { clearInterval(scrollbarCatchupTimer); scrollbarCatchupTimer = null; }

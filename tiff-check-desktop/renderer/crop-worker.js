@@ -260,18 +260,24 @@ self.onmessage = (e) => {
     // not" directly, without a separate pair-by-pair list to click through.
     const { jobId, id } = data;
     if (!trapCache || !trapCache.ids.includes(id)) {
-      self.postMessage({ jobId, bitmap: null, riskCount: 0, neighborCount: 0, exampleX: -1, exampleY: -1 });
+      self.postMessage({ jobId, bitmap: null, riskCount: 0, neighborCount: 0, exampleX: -1, exampleY: -1, neighbors: [] });
       return;
     }
     const { w, h, ids, masks, dilated, r, displayR } = trapCache;
     const i = ids.indexOf(id);
     const combined = new Uint8Array(w * h);
     let neighborCount = 0;
+    // One example location per neighbor (not just one for the combined
+    // whole) - see runTrapCheck()/the "Show me where" button in app.js,
+    // which steps through these one at a time so every flagged neighbor can
+    // actually be located on screen, not just the first/worst one.
+    const neighbors = [];
     for (let j = 0; j < ids.length; j++) {
       if (j === i) continue;
-      const { risk, count } = pairRiskMask(w, h, masks[i], masks[j], dilated[i], dilated[j], r);
+      const { risk, count, exampleX: nx, exampleY: ny } = pairRiskMask(w, h, masks[i], masks[j], dilated[i], dilated[j], r);
       if (count === 0) continue;
       neighborCount++;
+      neighbors.push({ id: ids[j], riskCount: count, exampleX: nx, exampleY: ny });
       for (let idx = 0, total = w * h; idx < total; idx++) if (risk[idx]) combined[idx] = 1;
     }
     let riskCount = 0, exampleX = -1, exampleY = -1;
@@ -283,7 +289,7 @@ self.onmessage = (e) => {
     }
     const displayMask = boxDilate(combined, w, h, displayR); // visibility padding only - see TRAP_DISPLAY_PAD_MM
     const bitmap = maskToAlphaBitmap(displayMask, w, h, 0xff4c57e2);
-    self.postMessage({ jobId, bitmap, riskCount, neighborCount, exampleX, exampleY }, [bitmap]);
+    self.postMessage({ jobId, bitmap, riskCount, neighborCount, exampleX, exampleY, neighbors }, [bitmap]);
     return;
   }
   const { jobId, cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows } = data;
