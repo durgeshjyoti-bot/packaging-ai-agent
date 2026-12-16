@@ -1000,19 +1000,25 @@ let viewRebuildGeneration = 0;
 async function rebuildCropContent(x0, y0, x1, y1) {
   const myGeneration = ++viewRebuildGeneration;
   const cw = x1 - x0, ch = y1 - y0;
+  // Fire every visible plate's crop fetch at once instead of awaiting them
+  // one at a time - each is independent (tintCropOnWorker() below spreads
+  // them across a pool of worker instances, not just the one), so a job with
+  // several safety-capped plates no longer pays for their tint work in
+  // series. Compositing itself still happens in a second pass, in
+  // state.order's original sequence, since multiply/source-over blending is
+  // order-dependent - only the FETCHING is parallel, not the final draw.
+  const visiblePlates = state.order.map(plateById).filter(p => p.visible);
+  const cropCanvases = await Promise.all(visiblePlates.map(p => getPlateCropCanvas(p, x0, y0, cw, ch)));
+  if (myGeneration !== viewRebuildGeneration) return false; // superseded mid-flight
   const tmp = document.createElement("canvas");
   tmp.width = cw; tmp.height = ch;
   const ctx = tmp.getContext("2d");
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, cw, ch);
-  for (const id of state.order) {
-    const plate = plateById(id);
-    if (!plate.visible) continue;
-    const cropCanvas = await getPlateCropCanvas(plate, x0, y0, cw, ch);
-    if (myGeneration !== viewRebuildGeneration) return false; // superseded mid-flight
+  visiblePlates.forEach((plate, i) => {
     ctx.globalCompositeOperation = plate.isComposite ? "source-over" : "multiply";
-    ctx.drawImage(cropCanvas, 0, 0);
-  }
+    ctx.drawImage(cropCanvases[i], 0, 0);
+  });
   ctx.globalCompositeOperation = "source-over";
   const rotated = rotateCanvas(tmp, state.rotation);
   const canvas = $("mainCanvas");
@@ -1043,13 +1049,15 @@ async function rebuildCropContent(x0, y0, x1, y1) {
 // 32-bit value instead of four separate byte writes (a standard canvas
 // perf technique - safe here since every desktop Electron build runs on
 // little-endian hardware).
-// A single reusable worker handles the expensive per-pixel re-tint path
-// below (see crop-worker.js and getPlateCropCanvas's own comment for why),
-// correlating requests/responses by an incrementing job id.
+// A single reusable worker handles the trapping-check and "load as
+// selection" jobs below (see crop-worker.js) - these cache state
+// (trapCache) on whichever worker instance ran the analysis, so they always
+// target this one specific worker, correlating requests/responses by an
+// incrementing job id.
 const cropWorker = new Worker("crop-worker.js");
 let cropWorkerNextJobId = 1;
 const cropWorkerPending = new Map();
-cropWorker.onmessage = (e) => {
+function handleCropWorkerMessage(e) {
   const { jobId, bitmap, bitmapA, bitmapB, pairs, overviewBitmap, worstExample, neighborCount, riskCount, exampleX, exampleY, neighbors } = e.data;
   const pending = cropWorkerPending.get(jobId);
   cropWorkerPending.delete(jobId);
@@ -1058,12 +1066,38 @@ cropWorker.onmessage = (e) => {
   else if (bitmapA) pending.resolve({ bitmapA, bitmapB });
   else if (neighborCount !== undefined) pending.resolve({ bitmap, riskCount, neighborCount, exampleX, exampleY, neighbors });
   else pending.resolve(bitmap);
-};
+}
+cropWorker.onmessage = handleCropWorkerMessage;
+
+// The per-pixel re-tint job (the default, type-less message crop-worker.js
+// handles) is the dominant cost of a deep-zoom crop rebuild on a heavy job -
+// measured at ~1.7s wall-clock for a single ~7000x7000 region with several
+// safety-capped plates, run one plate at a time on the one worker above.
+// That's what made panning on a heavy file never really feel like Photoshop:
+// no amount of margin/debounce tuning helps once a single rebuild itself
+// takes over a second. Unlike the trap/edge jobs, a tint job is fully
+// self-contained (every input it needs travels in the message itself, no
+// reliance on trapCache or any other state left on a specific worker
+// instance) - so, unlike cropWorker above, these can be spread across a
+// small pool of extra worker instances and genuinely run in parallel on
+// separate cores instead of queuing up behind each other on one thread.
+// cropWorker itself is included in the pool (it's an identical script, just
+// also used for trap/edge jobs), so nothing is left idle on a one-plate job.
+const TINT_POOL_EXTRA = Math.max(0, Math.min(4, (navigator.hardwareConcurrency || 4) - 1));
+const tintWorkerPool = [cropWorker];
+for (let i = 0; i < TINT_POOL_EXTRA; i++) {
+  const w = new Worker("crop-worker.js");
+  w.onmessage = handleCropWorkerMessage;
+  tintWorkerPool.push(w);
+}
+let tintWorkerRoundRobin = 0;
 function tintCropOnWorker(cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows) {
   return new Promise((resolve) => {
     const jobId = cropWorkerNextJobId++;
     cropWorkerPending.set(jobId, { resolve });
-    cropWorker.postMessage(
+    const worker = tintWorkerPool[tintWorkerRoundRobin % tintWorkerPool.length];
+    tintWorkerRoundRobin++;
+    worker.postMessage(
       { jobId, cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows },
       [grayRows.buffer]
     );
