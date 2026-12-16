@@ -257,6 +257,7 @@ async function finalizePlateSelection(headerList) {
   state.plates = [];
   state.fallbackIdx = 0;
   state.hasCappedPlates = false; // decodePlate() sets this back to true per-plate as needed
+  invalidateTileCache(); // a second job loaded without restarting must not reuse the previous file's cached tiles
   let i = 0;
   for (const h of headerList) {
     i++;
@@ -919,6 +920,7 @@ function rotateCanvas(src, degrees) {
 async function recomposite() {
   if (!state.plates.length) return;
   invalidateWholeFileCompositeCache();
+  invalidateTileCache();
   if (state.cropMode) {
     await rebuildCropContent(state.cropBounds.x0, state.cropBounds.y0, state.cropBounds.x1, state.cropBounds.y1);
   } else {
@@ -984,52 +986,186 @@ function rebuildWholeFileContent() {
   state.cropScale = ref ? ref.width / preRotW : 1;
 }
 
+// Tile cache for deep-zoom crop mode: rebuildCropContent() used to always
+// recompute its ENTIRE buffered margin region from scratch on every call,
+// even for territory it had already rendered moments earlier (e.g. panning
+// back the way you came). No amount of further offloading/parallelizing that
+// per-call work (see tintCropOnWorker/compositeCropOnWorker above) closes the
+// gap with how Photoshop actually feels, because Photoshop never recomputes
+// already-rendered territory at all - it keeps a tile cache and just picks
+// already-ready tiles back up. This is that cache, scoped to slot into the
+// existing rebuildCropContent() call rather than a full viewport/atlas
+// rewrite (which would touch pan, zoom, rotation, mirroring, the selection
+// and trapping overlays, and export/compare snapshots - i.e. nearly
+// everything, for one session's worth of change) while still delivering the
+// real benefit: a rebuild only does fetch+composite work for the tiles it
+// doesn't already have, and a rebuild that lands entirely within
+// already-seen territory costs almost nothing.
+//
+// Tiles are cached PRE-rotation/mirroring - those are purely display-time
+// transforms (see rotateCanvas()/mirrorCanvas()), so a tile rendered while
+// viewing unrotated stays valid after a rotate; only the final assembly
+// step's own rotation argument needs to change. invalidateTileCache() is
+// still called alongside invalidateWholeFileCompositeCache() in recomposite()
+// for simplicity (that cache DOES bake rotation into its cached pixels, so it
+// has no choice) - losing the tile cache on a rotate/color/visibility/order
+// change is a one-time, non-performance-critical cost, not a correctness
+// requirement for tiles specifically.
+const TILE_SIZE = 1536;
+// Purely a memory/cleanup target, not a correctness bound: a single
+// rebuildCropContent() call's buffered region can be up to CANVAS_SAFE_DIM
+// (8000) file pixels wide, which at TILE_SIZE=1536 can overlap up to 7 tile
+// indices per axis depending on alignment - i.e. up to ~49 tiles for ONE
+// in-flight rebuild, well above any modest cap. evictExcessTiles() below
+// always protects the calling rebuild's own tile set no matter how large it
+// is, so this number only controls how aggressively OTHER, no-longer-visited
+// tiles get dropped between rebuilds.
+const TILE_CACHE_MAX = 48;
+let tileCache = new Map(); // "tileX,tileY" -> ImageBitmap, insertion order = LRU order
+let tileRenderInFlight = new Map(); // "tileX,tileY" -> Promise<ImageBitmap>, dedupes concurrent requests
+let tileCacheGeneration = 0;
+
+function invalidateTileCache() {
+  for (const bitmap of tileCache.values()) bitmap.close();
+  tileCache.clear();
+  tileRenderInFlight.clear();
+  tileCacheGeneration++; // tells any render already in flight not to store its result - see getOrRenderTile()
+}
+
+// Trims the cache back to TILE_CACHE_MAX, oldest-first, but never touches a
+// key in protectedKeys - the tile set the CURRENT rebuild just
+// fetched/rendered and still needs for its own assembly step below. Without
+// this exclusion, a single heavy rebuild needing more tiles than the cap
+// could have its own earlier tiles evicted by its own later ones before it
+// ever got to use them.
+function evictExcessTiles(protectedKeys) {
+  if (tileCache.size <= TILE_CACHE_MAX) return;
+  for (const key of tileCache.keys()) {
+    if (tileCache.size <= TILE_CACHE_MAX) break;
+    if (protectedKeys.has(key)) continue;
+    tileCache.get(key).close();
+    tileCache.delete(key);
+  }
+}
+
+// Returns a cached tile if we have one (bumping it to most-recently-used),
+// joins an already in-flight render for the same tile if one exists, or
+// starts a new one. A tile is always rendered unrotated - rotation is
+// applied once, in the final assembly step below, not per tile.
+function getOrRenderTile(tileX, tileY, ref) {
+  const key = tileX + "," + tileY;
+  const cached = tileCache.get(key);
+  if (cached) { tileCache.delete(key); tileCache.set(key, cached); return Promise.resolve(cached); }
+  const inFlight = tileRenderInFlight.get(key);
+  if (inFlight) return inFlight;
+
+  const myGeneration = tileCacheGeneration;
+  const tx0 = tileX * TILE_SIZE, ty0 = tileY * TILE_SIZE;
+  const tx1 = Math.min(tx0 + TILE_SIZE, ref.width), ty1 = Math.min(ty0 + TILE_SIZE, ref.height);
+  const tw = tx1 - tx0, th = ty1 - ty0;
+  const visiblePlates = state.order.map(plateById).filter(p => p.visible);
+
+  // Same staggered-dispatch reasoning as rebuildCropContent used to apply
+  // directly (see git history) - getPlateCropCanvas() does real synchronous
+  // work before it ever reaches a worker, so this still yields one tick
+  // between each plate's dispatch rather than firing them all before the
+  // first await is reached.
+  const promise = (async () => {
+    const bitmapPromises = [];
+    for (const p of visiblePlates) {
+      bitmapPromises.push(getPlateCropCanvas(p, tx0, ty0, tw, th));
+      if (bitmapPromises.length < visiblePlates.length) await new Promise(r => setTimeout(r, 0));
+    }
+    const bitmaps = await Promise.all(bitmapPromises);
+    const layers = visiblePlates.map(p => ({ isComposite: !!p.isComposite }));
+    const bitmap = await compositeCropOnWorker(tw, th, layers, bitmaps, 0);
+    tileRenderInFlight.delete(key);
+    // If invalidateTileCache() ran while this was in flight, this tile's
+    // bitmap is still correct for whoever is awaiting it (it was rendered
+    // from the inputs valid at request time) - it's just not worth storing
+    // under a generation that's already been thrown away.
+    if (myGeneration === tileCacheGeneration) tileCache.set(key, bitmap);
+    return bitmap;
+  })();
+  tileRenderInFlight.set(key, promise);
+  return promise;
+}
+
 // Builds mainCanvas from the TRUE full-resolution source data for just the
 // [x0,x1)x[y0,y1) region (real file pixels) - this is what lets a file too
 // large for one safe canvas still be inspected pixel-for-pixel once zoomed
 // in close enough that the region itself fits safely.
+//
+// Works in TILE_SIZE-aligned tiles via getOrRenderTile() above rather than
+// fetching+compositing the whole [x0,x1)x[y0,y1) region directly every time -
+// a tile already rendered by an earlier call (e.g. panning back over
+// territory already seen) resolves instantly instead of repeating real
+// fetch/composite work, and a tile never seen before is the only part that
+// pays for it, bounded to that one tile instead of the whole buffered
+// region.
+//
 // Shared with rebuildWholeFileContent() above via viewRebuildGeneration:
 // bumped at the start of either rebuild path and captured here at this
 // call's start; if that shared counter has moved on by the time this call's
-// awaited worker job comes back - because a newer crop rebuild OR a
-// whole-file switch ran to completion first - this result is stale (the
-// user panned further, zoomed out past the crop threshold, or toggled
-// something else, before this finished) and must be dropped instead of
-// clobbering the newer view.
+// awaited work comes back - because a newer crop rebuild OR a whole-file
+// switch ran to completion first - this result is stale (the user panned
+// further, zoomed out past the crop threshold, or toggled something else,
+// before this finished) and must be dropped instead of clobbering the newer
+// view.
 let viewRebuildGeneration = 0;
 async function rebuildCropContent(x0, y0, x1, y1) {
   const myGeneration = ++viewRebuildGeneration;
   const cw = x1 - x0, ch = y1 - y0;
-  // Fire every visible plate's crop fetch at once instead of awaiting them
-  // one at a time - each is independent (tintCropOnWorker() below spreads
-  // them across a pool of worker instances, not just the one), so a job with
-  // several safety-capped plates no longer pays for their tint work in
-  // series. The actual blending (multiply/source-over, order-dependent) plus
-  // the rotation then also happens off the main thread, in one more worker
-  // round-trip (compositeCropOnWorker) - this used to run synchronously here
-  // via repeated ctx.drawImage() calls, and on a heavy multi-plate job that
-  // turned out to cost as much as the (now-parallel) fetch step itself.
-  const visiblePlates = state.order.map(plateById).filter(p => p.visible);
-  // getPlateCropCanvas() does real synchronous work before it ever reaches a
-  // worker - a safety-capped plate's row-slice (see its own comment: "a real
-  // memcpy, cheap" for ONE plate, but several plates' worth back to back,
-  // with nothing else able to run in between, adds up to its own multi-
-  // hundred-ms block on a heavy job, same shape of problem as the compositing
-  // one above). A bare `for` loop over visiblePlates.map(...) would still run
-  // every one of those slices back to back before the first await is even
-  // reached, since nothing suspends until Promise.all() itself; yielding one
-  // tick between each dispatch instead breaks that into several much smaller
-  // blocks the browser can paint/handle input between, even though the total
-  // CPU work (and the worker jobs' own overlap) is unchanged.
-  const bitmapPromises = [];
-  for (const p of visiblePlates) {
-    bitmapPromises.push(getPlateCropCanvas(p, x0, y0, cw, ch));
-    if (bitmapPromises.length < visiblePlates.length) await new Promise(r => setTimeout(r, 0));
+  const ref = state.plates[0];
+
+  const tileX0 = Math.floor(x0 / TILE_SIZE), tileX1 = Math.floor((x1 - 1) / TILE_SIZE);
+  const tileY0 = Math.floor(y0 / TILE_SIZE), tileY1 = Math.floor((y1 - 1) / TILE_SIZE);
+  const tileCoords = [];
+  for (let ty = tileY0; ty <= tileY1; ty++) {
+    for (let tx = tileX0; tx <= tileX1; tx++) tileCoords.push([tx, ty]);
   }
-  const bitmaps = await Promise.all(bitmapPromises);
-  if (myGeneration !== viewRebuildGeneration) { bitmaps.forEach(b => b.close()); return false; } // superseded mid-flight
-  const layers = visiblePlates.map(p => ({ isComposite: !!p.isComposite }));
-  const composited = await compositeCropOnWorker(cw, ch, layers, bitmaps, state.rotation);
+  // getOrRenderTile(), for a not-yet-cached tile, runs real synchronous work
+  // (its first plate's getPlateCropCanvas() call) before its own first
+  // await - calling it for every tile back to back here, with nothing
+  // suspending until Promise.all() itself, would pile ALL of those tiles'
+  // first-plate fetches into one block, the exact same shape of problem the
+  // per-plate stagger inside getOrRenderTile() already solves WITHIN one
+  // tile, just one level up. Yielding one tick between each tile's dispatch
+  // keeps every rebuild chunked at true tile granularity instead of only
+  // chunking by plate within an accidentally-still-single mega-block of tiles.
+  const tileKeys = [];
+  const tilePromises = [];
+  const tileOffsets = []; // each tile's file-pixel top-left, relative to x0/y0
+  for (let i = 0; i < tileCoords.length; i++) {
+    const [tx, ty] = tileCoords[i];
+    const key = tx + "," + ty;
+    // Only an actually-new render does real synchronous work worth yielding
+    // around - a tile that's already cached or already being rendered for
+    // another in-flight rebuild resolves with no fresh work, so skipping the
+    // yield there avoids piling needless setTimeout(0) delay onto a mostly-
+    // or fully-cached rebuild (see getOrRenderTile() for why a fresh one
+    // needs the yield at all).
+    const alreadyHandled = tileCache.has(key) || tileRenderInFlight.has(key);
+    tileKeys.push(key);
+    tilePromises.push(getOrRenderTile(tx, ty, ref));
+    tileOffsets.push({ x: tx * TILE_SIZE - x0, y: ty * TILE_SIZE - y0 });
+    if (!alreadyHandled && i < tileCoords.length - 1) await new Promise(r => setTimeout(r, 0));
+  }
+  const tileBitmaps = await Promise.all(tilePromises);
+  evictExcessTiles(new Set(tileKeys));
+  if (myGeneration !== viewRebuildGeneration) return false; // superseded mid-flight - cached tiles stay cached either way
+
+  // Each tile bitmap above is a CACHED, reused object, but
+  // compositeCropOnWorker() always transfers its bitmaps list to the worker,
+  // which would detach/consume the originals - so assembly gets disposable
+  // clones instead. createImageBitmap() on an existing ImageBitmap makes an
+  // independent copy without the main thread doing a synchronous pixel copy
+  // itself (same reasoning as the non-capped-plate path in
+  // getPlateCropCanvas() below already relies on).
+  const tileClones = await Promise.all(tileBitmaps.map(b => createImageBitmap(b)));
+  if (myGeneration !== viewRebuildGeneration) { tileClones.forEach(b => b.close()); return false; }
+  const layers = tileOffsets.map(o => ({ isComposite: true, x: o.x, y: o.y }));
+  const composited = await compositeCropOnWorker(cw, ch, layers, tileClones, state.rotation);
   if (myGeneration !== viewRebuildGeneration) { composited.close(); return false; } // superseded mid-flight
   const canvas = $("mainCanvas");
   canvas.width = composited.width; canvas.height = composited.height;
@@ -1839,6 +1975,19 @@ $("zoomFit").addEventListener("click", async () => {
   // through a series of still-wrong partial zooms instead of landing on
   // the real fit in one click. Leaving crop mode first, then computing fit
   // against the real whole-file canvas, fixes that in one shot.
+  //
+  // Fencing off any crop rebuild already in flight (e.g. one the debounced
+  // evaluateCropMode() kicked off just before this click, now slower to
+  // resolve now that it fetches/composites per-tile instead of in one shot)
+  // has to happen UNCONDITIONALLY, before the state.cropMode check below -
+  // that rebuild hasn't necessarily resolved yet, so state.cropMode can
+  // still read false here even though it's about to flip true. In that case
+  // the branch below is skipped entirely (nothing to leave, as far as this
+  // click can tell) and NOTHING bumps viewRebuildGeneration, so the stale
+  // rebuild's own staleness check never trips - it finishes after this
+  // click, sets state.cropMode/cropBounds/scale from its own old pending
+  // region, and silently clobbers the fit that just ran.
+  viewRebuildGeneration++;
   if (state.cropMode) await switchViewMode(rebuildWholeFileContent);
   state.scale = null;
   applyTransform();

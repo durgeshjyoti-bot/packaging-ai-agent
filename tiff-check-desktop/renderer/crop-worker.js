@@ -293,16 +293,28 @@ self.onmessage = (e) => {
     return;
   }
   if (data.type === "composite") {
-    // Blends every visible plate's already-cropped bitmap into the final
-    // on-screen image, plus the rotation, entirely off the main thread - see
-    // the big comment above rebuildCropContent() in app.js for why this (not
-    // just the per-plate tint work tintCropOnWorker() above already
-    // parallelizes) turned out to be the other half of the deep-zoom-pan
-    // stutter on a heavy job: synchronous multiply-blending several huge
-    // canvases, plus the final draw onto the real mainCanvas, was costing as
-    // much as the fetch step itself once that step was parallelized. Mirrors
-    // rotateCanvas()'s own center-based rotation math (see app.js) applied
-    // here to each layer instead of one pre-flattened image.
+    // Blends a set of already-cropped bitmaps into one final image, plus the
+    // rotation, entirely off the main thread - see the big comment above
+    // rebuildCropContent() in app.js for why this (not just the per-plate
+    // tint work tintCropOnWorker() above already parallelizes) turned out to
+    // be the other half of the deep-zoom-pan stutter on a heavy job:
+    // synchronous multiply-blending several huge canvases, plus the final
+    // draw onto the real mainCanvas, was costing as much as the fetch step
+    // itself once that step was parallelized. Mirrors rotateCanvas()'s own
+    // center-based rotation math (see app.js) applied here to each layer
+    // instead of one pre-flattened image.
+    //
+    // Each layer's optional x/y places it at that offset instead of (0,0) -
+    // every PLATE blend call omits this (every plate's crop covers the same
+    // full region, so they all stack at the origin), but the tile cache's
+    // assembly step (see rebuildCropContent() in app.js, which calls this
+    // same compositeCropOnWorker() with one layer per cached tile) uses the
+    // exact same job to place each already-rendered, non-overlapping tile at
+    // its own position within the buffered region - no blending happens
+    // between tiles either way (always isComposite: true/source-over), so
+    // there's no real distinction between "compositing plates" and
+    // "assembling tiles" as far as this job is concerned, just where each
+    // input lands.
     const { jobId, cw, ch, rotation, layers, bitmaps } = data;
     const swapped = rotation === 90 || rotation === 270;
     const outW = swapped ? ch : cw, outH = swapped ? cw : ch;
@@ -317,7 +329,7 @@ self.onmessage = (e) => {
     }
     layers.forEach((layer, i) => {
       ctx.globalCompositeOperation = layer.isComposite ? "source-over" : "multiply";
-      ctx.drawImage(bitmaps[i], 0, 0);
+      ctx.drawImage(bitmaps[i], layer.x || 0, layer.y || 0);
       bitmaps[i].close();
     });
     ctx.globalCompositeOperation = "source-over";
