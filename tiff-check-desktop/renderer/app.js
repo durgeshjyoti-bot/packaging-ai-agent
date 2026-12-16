@@ -1050,13 +1050,13 @@ const cropWorker = new Worker("crop-worker.js");
 let cropWorkerNextJobId = 1;
 const cropWorkerPending = new Map();
 cropWorker.onmessage = (e) => {
-  const { jobId, bitmap, bitmapA, bitmapB, pairs, overviewBitmap, neighborCount, riskCount } = e.data;
+  const { jobId, bitmap, bitmapA, bitmapB, pairs, overviewBitmap, worstExample, neighborCount, riskCount, exampleX, exampleY } = e.data;
   const pending = cropWorkerPending.get(jobId);
   cropWorkerPending.delete(jobId);
   if (!pending) return;
-  if (pairs) pending.resolve({ pairs, overviewBitmap });
+  if (pairs) pending.resolve({ pairs, overviewBitmap, worstExample });
   else if (bitmapA) pending.resolve({ bitmapA, bitmapB });
-  else if (neighborCount !== undefined) pending.resolve({ bitmap, riskCount, neighborCount });
+  else if (neighborCount !== undefined) pending.resolve({ bitmap, riskCount, neighborCount, exampleX, exampleY });
   else pending.resolve(bitmap);
 };
 function tintCropOnWorker(cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows) {
@@ -1191,6 +1191,7 @@ const TRAP_MAX_PLATES = 30; // the pairwise bitmask math below needs plate count
 let trapOverviewBitmap = null;
 let trapPlateBitmap = null; // the selected plate's own combined risk zones, or null for the overview
 let trapCommonW = 0, trapCommonH = 0; // whole-file composite size these bitmaps represent, for upscaling + overlay sizing
+let trapAnalysisW = 0, trapAnalysisH = 0; // the (possibly downsampled) resolution the worker actually analyzed at - needed to scale an example pixel location back up to trapCommonW/H space
 let trapRunToken = 0;
 let trapPlateHighlightToken = 0;
 let trapHasRun = false;
@@ -1203,10 +1204,30 @@ function resetTrapCheck() {
   trapOverviewBitmap = null;
   trapPlateBitmap = null;
   trapCommonW = 0; trapCommonH = 0;
+  trapAnalysisW = 0; trapAnalysisH = 0;
   trapHasRun = false;
   state.trapResults = [];
   $("trapStatus").textContent = "Not run yet.";
   refreshTrapOverlayVisibility();
+}
+
+// "How do I find where the trapping is missing" - jumps the view straight to
+// a concrete flagged spot instead of leaving the operator to hunt across a
+// potentially huge, repeated multi-up layout for a highlight that may well
+// be off the current screen entirely. (commonX, commonY) is a point in
+// trapCommonW/H pixel space, which - per the comment above - is exactly
+// mainCanvas's own local pixel space in whole-file mode, so this is the same
+// pan/scale math applyTransform()'s fit-to-window branch and the "Fit"
+// button (see $("zoomFit")) already use.
+const TRAP_NAV_REAL_ZOOM = 1.5; // a close, deliberately-zoomed-in look at the flagged spot (150% of true file pixels)
+async function navigateToTrapLocation(commonX, commonY) {
+  if (state.cropMode) await switchViewMode(rebuildWholeFileContent);
+  const stageRect = stage.getBoundingClientRect();
+  state.scale = clamp(TRAP_NAV_REAL_ZOOM * state.cropScale, 0.02, 400);
+  state.panX = stageRect.width / 2 - commonX * state.scale;
+  state.panY = stageRect.height / 2 - commonY * state.scale;
+  applyTransform();
+  scheduleCropEvaluation();
 }
 
 function drawTrapBitmap(bitmap) {
@@ -1267,18 +1288,25 @@ async function runTrapCheck() {
     const refDownsampleRatio = (ref.workLayerCanvas.width / ref.width) * analysisScale;
     const refDpi = ref.dpi || 300;
 
-    const { pairs, overviewBitmap } = await computeTrapAnalysis(
+    const { pairs, overviewBitmap, worstExample } = await computeTrapAnalysis(
       w, h, eligible.map(p => p.id), bitmaps, TRAP_TOLERANCE_MM, refDpi, refDownsampleRatio
     );
     if (myToken !== trapRunToken) { overviewBitmap.close(); return; }
 
     trapCommonW = commonW; trapCommonH = commonH;
+    trapAnalysisW = w; trapAnalysisH = h;
     trapOverviewBitmap = overviewBitmap;
     state.trapResults = pairs;
     trapHasRun = true;
     if (state.selectionPlateId) await updateTrapHighlightForSelection();
     else refreshTrapOverlayVisibility();
     statusEl.textContent = describeTrapStatus();
+    // Jump straight to a real example of the worst flagged risk, rather than
+    // leaving the operator to hunt for a highlight that may be nowhere near
+    // the current view - directly answers "where is the missing trapping".
+    if (!state.selectionPlateId && worstExample && worstExample.x >= 0) {
+      await navigateToTrapLocation(worstExample.x * (commonW / w), worstExample.y * (commonH / h));
+    }
   } finally {
     if (myToken === trapRunToken) btn.disabled = false;
   }
@@ -1320,6 +1348,15 @@ async function updateTrapHighlightForSelection() {
   trapPlateBitmap = result.bitmap; // null if the worker's cache no longer matches this job - falls back to hidden
   refreshTrapOverlayVisibility();
   if ($("trapStatus")) $("trapStatus").textContent = describeTrapStatus();
+  // Same "jump to a concrete example" treatment as the overview (see
+  // runTrapCheck()) - selecting a plate that does have risk should show
+  // where, not just confirm that it has some.
+  if (result.exampleX >= 0 && trapAnalysisW) {
+    await navigateToTrapLocation(
+      result.exampleX * (trapCommonW / trapAnalysisW),
+      result.exampleY * (trapCommonH / trapAnalysisH)
+    );
+  }
 }
 
 $("btnCheckTrapping").addEventListener("click", runTrapCheck);
@@ -1389,18 +1426,35 @@ function currentViewportFileBounds() {
 
 function evaluateCropMode() {
   // Never run the (potentially expensive, synchronous) crop rebuild while a
-  // drag is actively in progress: switchViewMode() below recenters the view
-  // on the viewport's position at the START of this call, but a real drag
-  // keeps moving the mouse while that rebuild is running, so by the time it
-  // finishes and applies that recentering, the already-queued mousemove
-  // events for the mouse's further travel get applied on top of it - this
-  // is what looked like the view freezing for the rebuild's duration and
-  // then jumping once it caught up, rather than it happening at the start.
-  // scheduleCropEvaluation() is called again on mouseup so the crop bounds
-  // still get evaluated once the drag actually ends. Scrollbar dragging
-  // (below) is a separate drag mechanism with the same risk, so it's
-  // included here too.
-  if (panning || scrollbarHDragging || scrollbarVDragging) return;
+  // raw canvas drag is actively in progress: switchViewMode() below
+  // recenters the view on the viewport's position at the START of this
+  // call, but a real drag keeps moving the mouse while that rebuild is
+  // running, so by the time it finishes and applies that recentering, the
+  // already-queued mousemove events for the mouse's further travel get
+  // applied on top of it - this is what looked like the view freezing for
+  // the rebuild's duration and then jumping once it caught up, rather than
+  // it happening at the start. scheduleCropEvaluation() is called again on
+  // mouseup so the crop bounds still get evaluated once the drag actually
+  // ends.
+  //
+  // Scrollbar dragging is deliberately NOT included in this guard (it used
+  // to be) - a raw canvas drag moves the view by real, bounded screen-mouse
+  // distance each tick, but a scrollbar thumb maps the WHOLE document onto a
+  // short track, so on a huge ("heavy") file even a brisk, ordinary drag can
+  // jump many thousands of file pixels in a single mousemove tick - far
+  // beyond the loaded crop region's margin almost immediately. With this
+  // guard blocking every rebuild until mouseup, mainCanvas just sat wherever
+  // it was (empty past its own edge, for most of the drag) while the
+  // scrollbar thumb kept moving - exactly the reported "sliding the bar, the
+  // image is not stopping there, it lost its place" on heavy files. Letting
+  // evaluateCropMode() run during a scrollbar drag is safe now: overlapping
+  // rebuilds are already resolved by viewRebuildGeneration (an older,
+  // superseded rebuild just no-ops instead of clobbering a newer one - see
+  // rebuildCropContent()), and switchViewMode() already preserves whatever
+  // further panning happened while its own rebuild was in flight (see its
+  // own comment) - so each catch-up rebuild keeps the content tracking the
+  // thumb instead of leaving it stale until release.
+  if (panning) return;
   if (!state.hasCappedPlates || !state.plates.length) return;
   const vb = currentViewportFileBounds();
   const viewW = vb.x1 - vb.x0, viewH = vb.y1 - vb.y0;
@@ -1610,7 +1664,21 @@ $("btnMirror").addEventListener("click", () => {
 const MAX_SCALE = 400;
 $("zoomIn").addEventListener("click", () => { state.scale = clamp((state.scale || 1) * 1.25, 0.02, MAX_SCALE); applyTransform(); scheduleCropEvaluation(); });
 $("zoomOut").addEventListener("click", () => { state.scale = clamp((state.scale || 1) / 1.25, 0.02, MAX_SCALE); applyTransform(); scheduleCropEvaluation(); });
-$("zoomFit").addEventListener("click", () => { state.scale = null; applyTransform(); scheduleCropEvaluation(); });
+$("zoomFit").addEventListener("click", async () => {
+  // "Fit" must show the WHOLE document - but if currently in crop mode,
+  // mainCanvas is just a small region, not the whole file, so computing the
+  // fit scale against ITS size (applyTransform()'s state.scale==null branch
+  // just uses canvas.width/height directly) produced a wrong, too-zoomed-in
+  // scale. That wrong scale then fed evaluateCropMode() into deciding to
+  // stay in (or re-enter) crop mode again, so repeated clicks cycled
+  // through a series of still-wrong partial zooms instead of landing on
+  // the real fit in one click. Leaving crop mode first, then computing fit
+  // against the real whole-file canvas, fixes that in one shot.
+  if (state.cropMode) await switchViewMode(rebuildWholeFileContent);
+  state.scale = null;
+  applyTransform();
+  scheduleCropEvaluation();
+});
 
 const stage = $("canvasStage");
 
@@ -2047,15 +2115,33 @@ function scrollbarPanAlong(axisInfo, wantedDelta) {
   applyTransform();
   scheduleCropEvaluation();
 }
+// scheduleCropEvaluation()'s 180ms debounce only fires once movement actually
+// pauses - fine for a raw canvas drag (bounded, real-mouse-speed movement),
+// but a long, genuinely continuous scrollbar drag (no gap ever reaching
+// 180ms) could otherwise never catch up until mouseup, on a heavy file
+// leaving the content stale/empty for the whole drag (see evaluateCropMode()'s
+// comment on why scrollbar dragging doesn't block it anymore). This runs a
+// steady, independent catch-up alongside that debounce so a heavy file's
+// content keeps tracking the thumb even during one uninterrupted drag.
+let scrollbarCatchupTimer = null;
+function startScrollbarCatchup() {
+  stopScrollbarCatchup();
+  scrollbarCatchupTimer = setInterval(evaluateCropMode, 250);
+}
+function stopScrollbarCatchup() {
+  if (scrollbarCatchupTimer) { clearInterval(scrollbarCatchupTimer); scrollbarCatchupTimer = null; }
+}
 $("scrollbarThumbH").addEventListener("mousedown", (e) => {
   e.preventDefault(); e.stopPropagation();
   scrollbarHDragging = true; scrollbarLastPos = e.clientX;
   $("scrollbarThumbH").classList.add("active");
+  startScrollbarCatchup();
 });
 $("scrollbarThumbV").addEventListener("mousedown", (e) => {
   e.preventDefault(); e.stopPropagation();
   scrollbarVDragging = true; scrollbarLastPos = e.clientY;
   $("scrollbarThumbV").classList.add("active");
+  startScrollbarCatchup();
 });
 $("scrollbarTrackH").addEventListener("mousedown", (e) => {
   if (e.target !== e.currentTarget || !state.plates.length) return; // the thumb's own handler covers itself
@@ -2100,6 +2186,7 @@ window.addEventListener("mousemove", (e) => {
 window.addEventListener("mouseup", () => {
   if (!scrollbarHDragging && !scrollbarVDragging) return;
   scrollbarHDragging = false; scrollbarVDragging = false;
+  stopScrollbarCatchup();
   $("scrollbarThumbH").classList.remove("active");
   $("scrollbarThumbV").classList.remove("active");
   scheduleCropEvaluation(); // catch up on anything skipped while dragging

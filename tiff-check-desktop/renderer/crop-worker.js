@@ -116,7 +116,18 @@ function boxDilate(src, w, h, r) {
 // Cache from the last 'trap-analyze' job, reused by 'trap-pair' so clicking
 // a result row to re-highlight just that one pair doesn't have to redo the
 // per-plate mask/dilation work (the expensive part) again.
-let trapCache = null; // { w, h, ids, masks, dilated, r }
+let trapCache = null; // { w, h, ids, masks, dilated, r, displayR }
+
+// The actual risk corridor (at the real registration tolerance, ~0.25mm) is
+// often only 1-2 analysis pixels wide - correct for flagging, but on a real
+// multi-up job at typical viewing zoom that's sub-pixel on screen and
+// invisible no matter what color it's drawn in, which is exactly what made
+// a found risk impossible to actually locate on screen. This only pads the
+// RENDERED highlight (via an extra dilation pass right before rasterizing,
+// after riskCount/neighborCount are already computed from the real,
+// unpadded mask) so each flagged zone shows up as a visible blob instead of
+// a hairline - it never changes what counts as a risk.
+const TRAP_DISPLAY_PAD_MM = 2.5;
 
 function maskToAlphaBitmap(mask, w, h, rgba) {
   const canvas = new OffscreenCanvas(w, h);
@@ -142,14 +153,20 @@ function pairRiskMask(w, h, maskA, maskB, dilatedA, dilatedB, r) {
   }
   const dilatedOverlap = boxDilate(overlap, w, h, r);
   const risk = new Uint8Array(w * h);
-  let count = 0;
+  let count = 0, exampleX = -1, exampleY = -1;
   for (let idx = 0, total = w * h; idx < total; idx++) {
     if (dilatedA[idx] && dilatedB[idx] && !dilatedOverlap[idx]) {
       risk[idx] = 1;
       count++;
+      // first flagged pixel found, as a concrete, always-on-target example
+      // location to jump the view to - a risk region can be several
+      // disconnected patches (e.g. a repeated multi-up layout), so an
+      // averaged centroid could easily land in a gap between them instead
+      // of on any actual flagged pixel.
+      if (exampleX === -1) { exampleX = idx % w; exampleY = (idx / w) | 0; }
     }
   }
-  return { risk, count };
+  return { risk, count, exampleX, exampleY };
 }
 
 function analyzeTrapping(bitmaps, w, h, ids, toleranceMm, refDpi, refDownsampleRatio) {
@@ -165,8 +182,9 @@ function analyzeTrapping(bitmaps, w, h, ids, toleranceMm, refDpi, refDownsampleR
     return mask;
   });
   const r = Math.max(1, Math.round(toleranceMm / 25.4 * refDpi * refDownsampleRatio));
+  const displayR = Math.max(r, Math.round(TRAP_DISPLAY_PAD_MM / 25.4 * refDpi * refDownsampleRatio));
   const dilated = masks.map((m) => boxDilate(m, w, h, r));
-  trapCache = { w, h, ids, masks, dilated, r };
+  trapCache = { w, h, ids, masks, dilated, r, displayR };
 
   // First, a cheap combined pass over every pixel (rather than one pass per
   // pair) to find which pairs of plates are even near each other anywhere -
@@ -197,14 +215,28 @@ function analyzeTrapping(bitmaps, w, h, ids, toleranceMm, refDpi, refDownsampleR
   const pairs = [];
   const riskMask = new Uint8Array(w * h);
   for (const [i, j] of candidatePairs) {
-    const { risk, count } = pairRiskMask(w, h, masks[i], masks[j], dilated[i], dilated[j], r);
+    const { risk, count, exampleX, exampleY } = pairRiskMask(w, h, masks[i], masks[j], dilated[i], dilated[j], r);
     if (count === 0) continue;
     for (let idx = 0, total = w * h; idx < total; idx++) if (risk[idx]) riskMask[idx] = 1;
-    pairs.push({ idA: ids[i], idB: ids[j], riskCount: count });
+    pairs.push({ idA: ids[i], idB: ids[j], riskCount: count, exampleX, exampleY });
   }
 
-  const overviewBitmap = maskToAlphaBitmap(riskMask, w, h, 0xff4c57e2); // ABGR: opaque danger-red
-  return { pairs, overviewBitmap };
+  // A concrete place to jump the view to right after the check completes -
+  // the worst (highest-riskCount) pair's own example pixel, so "where is
+  // the missing trapping" has a direct answer instead of a count to hunt
+  // down across a potentially huge, repeated multi-up layout.
+  let worstExample = null;
+  for (const p of pairs) {
+    if (!worstExample || p.riskCount > worstExample.riskCount) {
+      worstExample = { x: p.exampleX, y: p.exampleY, riskCount: p.riskCount };
+    }
+  }
+
+  // Pad purely for display (see TRAP_DISPLAY_PAD_MM) - riskCount/pairs above
+  // already reflect the real, unpadded mask.
+  const displayMask = boxDilate(riskMask, w, h, displayR);
+  const overviewBitmap = maskToAlphaBitmap(displayMask, w, h, 0xff4c57e2); // ABGR: opaque danger-red
+  return { pairs, overviewBitmap, worstExample };
 }
 
 self.onmessage = (e) => {
@@ -217,8 +249,8 @@ self.onmessage = (e) => {
   }
   if (data.type === "trap-analyze") {
     const { jobId, w, h, ids, bitmaps, toleranceMm, refDpi, refDownsampleRatio } = data;
-    const { pairs, overviewBitmap } = analyzeTrapping(bitmaps, w, h, ids, toleranceMm, refDpi, refDownsampleRatio);
-    self.postMessage({ jobId, pairs, overviewBitmap }, [overviewBitmap]);
+    const { pairs, overviewBitmap, worstExample } = analyzeTrapping(bitmaps, w, h, ids, toleranceMm, refDpi, refDownsampleRatio);
+    self.postMessage({ jobId, pairs, overviewBitmap, worstExample }, [overviewBitmap]);
     return;
   }
   if (data.type === "trap-plate") {
@@ -228,10 +260,10 @@ self.onmessage = (e) => {
     // not" directly, without a separate pair-by-pair list to click through.
     const { jobId, id } = data;
     if (!trapCache || !trapCache.ids.includes(id)) {
-      self.postMessage({ jobId, bitmap: null, riskCount: 0, neighborCount: 0 });
+      self.postMessage({ jobId, bitmap: null, riskCount: 0, neighborCount: 0, exampleX: -1, exampleY: -1 });
       return;
     }
-    const { w, h, ids, masks, dilated, r } = trapCache;
+    const { w, h, ids, masks, dilated, r, displayR } = trapCache;
     const i = ids.indexOf(id);
     const combined = new Uint8Array(w * h);
     let neighborCount = 0;
@@ -242,10 +274,16 @@ self.onmessage = (e) => {
       neighborCount++;
       for (let idx = 0, total = w * h; idx < total; idx++) if (risk[idx]) combined[idx] = 1;
     }
-    let riskCount = 0;
-    for (let idx = 0, total = w * h; idx < total; idx++) if (combined[idx]) riskCount++;
-    const bitmap = maskToAlphaBitmap(combined, w, h, 0xff4c57e2);
-    self.postMessage({ jobId, bitmap, riskCount, neighborCount }, [bitmap]);
+    let riskCount = 0, exampleX = -1, exampleY = -1;
+    for (let idx = 0, total = w * h; idx < total; idx++) {
+      if (combined[idx]) {
+        riskCount++;
+        if (exampleX === -1) { exampleX = idx % w; exampleY = (idx / w) | 0; }
+      }
+    }
+    const displayMask = boxDilate(combined, w, h, displayR); // visibility padding only - see TRAP_DISPLAY_PAD_MM
+    const bitmap = maskToAlphaBitmap(displayMask, w, h, 0xff4c57e2);
+    self.postMessage({ jobId, bitmap, riskCount, neighborCount, exampleX, exampleY }, [bitmap]);
     return;
   }
   const { jobId, cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows } = data;
