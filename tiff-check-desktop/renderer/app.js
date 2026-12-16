@@ -1004,26 +1004,37 @@ async function rebuildCropContent(x0, y0, x1, y1) {
   // one at a time - each is independent (tintCropOnWorker() below spreads
   // them across a pool of worker instances, not just the one), so a job with
   // several safety-capped plates no longer pays for their tint work in
-  // series. Compositing itself still happens in a second pass, in
-  // state.order's original sequence, since multiply/source-over blending is
-  // order-dependent - only the FETCHING is parallel, not the final draw.
+  // series. The actual blending (multiply/source-over, order-dependent) plus
+  // the rotation then also happens off the main thread, in one more worker
+  // round-trip (compositeCropOnWorker) - this used to run synchronously here
+  // via repeated ctx.drawImage() calls, and on a heavy multi-plate job that
+  // turned out to cost as much as the (now-parallel) fetch step itself.
   const visiblePlates = state.order.map(plateById).filter(p => p.visible);
-  const cropCanvases = await Promise.all(visiblePlates.map(p => getPlateCropCanvas(p, x0, y0, cw, ch)));
-  if (myGeneration !== viewRebuildGeneration) return false; // superseded mid-flight
-  const tmp = document.createElement("canvas");
-  tmp.width = cw; tmp.height = ch;
-  const ctx = tmp.getContext("2d");
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, cw, ch);
-  visiblePlates.forEach((plate, i) => {
-    ctx.globalCompositeOperation = plate.isComposite ? "source-over" : "multiply";
-    ctx.drawImage(cropCanvases[i], 0, 0);
-  });
-  ctx.globalCompositeOperation = "source-over";
-  const rotated = rotateCanvas(tmp, state.rotation);
+  // getPlateCropCanvas() does real synchronous work before it ever reaches a
+  // worker - a safety-capped plate's row-slice (see its own comment: "a real
+  // memcpy, cheap" for ONE plate, but several plates' worth back to back,
+  // with nothing else able to run in between, adds up to its own multi-
+  // hundred-ms block on a heavy job, same shape of problem as the compositing
+  // one above). A bare `for` loop over visiblePlates.map(...) would still run
+  // every one of those slices back to back before the first await is even
+  // reached, since nothing suspends until Promise.all() itself; yielding one
+  // tick between each dispatch instead breaks that into several much smaller
+  // blocks the browser can paint/handle input between, even though the total
+  // CPU work (and the worker jobs' own overlap) is unchanged.
+  const bitmapPromises = [];
+  for (const p of visiblePlates) {
+    bitmapPromises.push(getPlateCropCanvas(p, x0, y0, cw, ch));
+    if (bitmapPromises.length < visiblePlates.length) await new Promise(r => setTimeout(r, 0));
+  }
+  const bitmaps = await Promise.all(bitmapPromises);
+  if (myGeneration !== viewRebuildGeneration) { bitmaps.forEach(b => b.close()); return false; } // superseded mid-flight
+  const layers = visiblePlates.map(p => ({ isComposite: !!p.isComposite }));
+  const composited = await compositeCropOnWorker(cw, ch, layers, bitmaps, state.rotation);
+  if (myGeneration !== viewRebuildGeneration) { composited.close(); return false; } // superseded mid-flight
   const canvas = $("mainCanvas");
-  canvas.width = rotated.width; canvas.height = rotated.height;
-  canvas.getContext("2d").drawImage(rotated, 0, 0);
+  canvas.width = composited.width; canvas.height = composited.height;
+  canvas.getContext("2d").drawImage(composited, 0, 0);
+  composited.close();
   state.cropMode = true;
   state.cropOrigin = { x: x0, y: y0 };
   state.cropScale = 1; // a crop is always built at true 1:1 native resolution
@@ -1100,6 +1111,28 @@ function tintCropOnWorker(cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows) {
     worker.postMessage(
       { jobId, cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows },
       [grayRows.buffer]
+    );
+  });
+}
+
+// Blends every visible plate's cropped bitmap (see getPlateCropCanvas below,
+// which now always hands back an ImageBitmap) plus the rotation into one
+// final image, entirely on a worker - see the "composite" job in
+// crop-worker.js for why: after tintCropOnWorker() above spread the per-plate
+// re-tint work across the pool, the synchronous multiply-blend of several
+// huge canvases back on the main thread (plus the final draw onto the real
+// mainCanvas) turned out to cost as much as that fetch step, so it's the
+// other half of the same stutter. Self-contained like a tint job, so this can
+// land on any pool worker too, not just cropWorker.
+function compositeCropOnWorker(cw, ch, layers, bitmaps, rotation) {
+  return new Promise((resolve) => {
+    const jobId = cropWorkerNextJobId++;
+    cropWorkerPending.set(jobId, { resolve });
+    const worker = tintWorkerPool[tintWorkerRoundRobin % tintWorkerPool.length];
+    tintWorkerRoundRobin++;
+    worker.postMessage(
+      { jobId, type: "composite", cw, ch, rotation, layers, bitmaps },
+      bitmaps
     );
   });
 }
@@ -1489,39 +1522,37 @@ async function updateTrapHighlightForSelection() {
 
 $("btnCheckTrapping").addEventListener("click", runTrapCheck);
 
-// Async only because the (!isComposite) branch below offloads its work to a
-// worker and awaits the result - the other two branches are already
-// synchronous-fast (one GPU drawImage, or a handful of bulk TypedArray row
-// copies) and just return immediately, so callers never actually wait on
-// those paths. Returns either a <canvas> (the two fast branches) or an
-// ImageBitmap (the worker branch) - rebuildCropContent's drawImage() call
-// accepts either one identically.
+// Always returns an ImageBitmap (a transferable, so a caller compositing
+// several of these - see rebuildCropContent()/buildViewportComposite() -
+// can hand them straight to a worker with no further copying). The
+// non-capped and composite branches are synchronous-fast (one GPU crop, or a
+// handful of bulk TypedArray row copies) - createImageBitmap() on them still
+// returns a Promise, same as the worker branch below, so every caller must
+// await this regardless of which branch it takes; there's no cheap
+// fast-path shortcut to skip that.
 async function getPlateCropCanvas(plate, x0, y0, cw, ch) {
   if (!plate.safetyCapped) {
-    const out = document.createElement("canvas");
-    out.width = cw; out.height = ch;
-    out.getContext("2d").drawImage(plate.layerCanvas, x0, y0, cw, ch, 0, 0, cw, ch);
-    return out;
+    return createImageBitmap(plate.layerCanvas, x0, y0, cw, ch);
   }
   const srcW = plate.width, srcH = plate.height;
   // the part of [x0,x0+cw) that actually falls inside the source plate
   const vx0 = Math.max(0, -x0), vx1 = Math.min(cw, srcW - x0);
-  const out = document.createElement("canvas");
-  out.width = cw; out.height = ch;
-  if (vx1 <= vx0) return out; // crop is entirely off the plate - leave transparent
+  if (vx1 <= vx0) {
+    const blank = document.createElement("canvas");
+    blank.width = cw; blank.height = ch;
+    return createImageBitmap(blank); // crop is entirely off the plate - leave transparent
+  }
   const vy0 = Math.max(0, -y0), vy1 = Math.min(ch, srcH - y0);
 
   if (plate.isComposite) {
-    const octx = out.getContext("2d");
-    const imgData = octx.createImageData(cw, ch);
+    const imgData = new ImageData(cw, ch);
     const out32 = new Uint32Array(imgData.data.buffer);
     const src = plate.fullRgba, src32 = new Uint32Array(src.buffer, src.byteOffset, src.length / 4);
     for (let y = vy0; y < vy1; y++) {
       const srcRow = (y0 + y) * srcW + x0, dRow = y * cw;
       out32.set(src32.subarray(srcRow + vx0, srcRow + vx1), dRow + vx0);
     }
-    octx.putImageData(imgData, 0, 0);
-    return out;
+    return createImageBitmap(imgData);
   }
   let [r, g, b] = cmykToRgb(plate.color.c, plate.color.m, plate.color.y, plate.color.k);
   if (plate.colorKind === "white" && r > 245 && g > 245 && b > 245) [r, g, b] = [130, 190, 255];
@@ -1684,7 +1715,7 @@ function buildFullResComposite() {
 // it instead of having to guess a reproduction after the fact.
 let lastViewportCompositeDebug = null;
 
-function buildViewportComposite() {
+async function buildViewportComposite() {
   const ref = state.plates[0];
   if (!ref) return buildFullResComposite();
   const vb = currentViewportFileBounds();
@@ -1711,20 +1742,15 @@ function buildViewportComposite() {
   };
   if (wholeJobVisible) return buildFullResComposite();
   const cw = x1 - x0, ch = y1 - y0;
-  const tmp = document.createElement("canvas");
-  tmp.width = cw; tmp.height = ch;
-  const ctx = tmp.getContext("2d");
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, cw, ch);
-  state.order.forEach(id => {
-    const plate = plateById(id);
-    if (!plate.visible) return;
-    ctx.globalCompositeOperation = plate.isComposite ? "source-over" : "multiply";
-    ctx.drawImage(getPlateCropCanvas(plate, x0, y0, cw, ch), 0, 0);
-  });
-  ctx.globalCompositeOperation = "source-over";
-  const rotated = rotateCanvas(tmp, state.rotation);
-  return state.mirrored ? mirrorCanvas(rotated) : rotated;
+  const visiblePlates = state.order.map(plateById).filter(p => p.visible);
+  const bitmaps = await Promise.all(visiblePlates.map(p => getPlateCropCanvas(p, x0, y0, cw, ch)));
+  const layers = visiblePlates.map(p => ({ isComposite: !!p.isComposite }));
+  const composited = await compositeCropOnWorker(cw, ch, layers, bitmaps, state.rotation);
+  const out = document.createElement("canvas");
+  out.width = composited.width; out.height = composited.height;
+  out.getContext("2d").drawImage(composited, 0, 0);
+  composited.close();
+  return state.mirrored ? mirrorCanvas(out) : out;
 }
 
 function mirrorCanvas(src) {
@@ -2380,7 +2406,7 @@ function requireOperatorName() {
 $("btnExportPng").addEventListener("click", async () => {
   if (!requireOperatorName()) return;
   const note = (await customPrompt("Any comment or question for prepress about this snapshot? (optional)")) || "";
-  buildViewportComposite().toBlob(async (blob) => {
+  (await buildViewportComposite()).toBlob(async (blob) => {
     const data = new Uint8Array(await blob.arrayBuffer());
     const savedPath = await window.desktop.saveReportFile({
       jobFolderPath: state.jobFolderPath,
@@ -2474,7 +2500,7 @@ $("btnSubmitApproval").addEventListener("click", async () => {
   const hubAddress = $("hubAddress").value.trim();
   if (!hubAddress) { showToast("Enter the approval hub's address first (e.g. 192.168.1.50:4848)"); $("hubAddress").focus(); return; }
   const notes = (await customPrompt("Anything prepress should know about this job? (optional)")) || "";
-  buildViewportComposite().toBlob(async (blob) => {
+  (await buildViewportComposite()).toBlob(async (blob) => {
     const imageData = new Uint8Array(await blob.arrayBuffer());
     const result = await window.desktop.submitForApproval({
       hubAddress, jobName: state.jobName, operatorName: state.operatorName, notes, imageData

@@ -292,6 +292,39 @@ self.onmessage = (e) => {
     self.postMessage({ jobId, bitmap, riskCount, neighborCount, exampleX, exampleY, neighbors }, [bitmap]);
     return;
   }
+  if (data.type === "composite") {
+    // Blends every visible plate's already-cropped bitmap into the final
+    // on-screen image, plus the rotation, entirely off the main thread - see
+    // the big comment above rebuildCropContent() in app.js for why this (not
+    // just the per-plate tint work tintCropOnWorker() above already
+    // parallelizes) turned out to be the other half of the deep-zoom-pan
+    // stutter on a heavy job: synchronous multiply-blending several huge
+    // canvases, plus the final draw onto the real mainCanvas, was costing as
+    // much as the fetch step itself once that step was parallelized. Mirrors
+    // rotateCanvas()'s own center-based rotation math (see app.js) applied
+    // here to each layer instead of one pre-flattened image.
+    const { jobId, cw, ch, rotation, layers, bitmaps } = data;
+    const swapped = rotation === 90 || rotation === 270;
+    const outW = swapped ? ch : cw, outH = swapped ? cw : ch;
+    const canvas = new OffscreenCanvas(outW, outH);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, outW, outH);
+    if (rotation) {
+      ctx.translate(outW / 2, outH / 2);
+      ctx.rotate(rotation * Math.PI / 180);
+      ctx.translate(-cw / 2, -ch / 2);
+    }
+    layers.forEach((layer, i) => {
+      ctx.globalCompositeOperation = layer.isComposite ? "source-over" : "multiply";
+      ctx.drawImage(bitmaps[i], 0, 0);
+      bitmaps[i].close();
+    });
+    ctx.globalCompositeOperation = "source-over";
+    const bitmap = canvas.transferToImageBitmap();
+    self.postMessage({ jobId, bitmap }, [bitmap]);
+    return;
+  }
   const { jobId, cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows } = data;
   const canvas = new OffscreenCanvas(cw, ch);
   const ctx = canvas.getContext("2d");
