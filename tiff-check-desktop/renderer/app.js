@@ -2743,7 +2743,16 @@ function drawCompare() {
   // the comparison is always against the whole job, never just whatever
   // sub-region deep-zoom crop mode happens to have on screen right now
   const main = state.cropMode ? buildWholeFileComposite().canvas : $("mainCanvas");
-  canvas.width = main.width; canvas.height = main.height;
+  // Setting .width/.height clears and reallocates the canvas's backing
+  // buffer even when the value doesn't actually change - on a heavy job this
+  // canvas is full job resolution (thousands of pixels per side), so doing
+  // that on every single drag event added a real, pointless cost on top of
+  // the unavoidable redraw below. The proof's own position/scale never
+  // change this canvas's size, only its content, so skip the reset whenever
+  // the size already matches.
+  if (canvas.width !== main.width || canvas.height !== main.height) {
+    canvas.width = main.width; canvas.height = main.height;
+  }
   const ctx = canvas.getContext("2d");
   const img = state.compare.jpegImg;
 
@@ -2810,6 +2819,29 @@ function updateProofResizeHandle() {
   handle.style.top = (screenY - stageRect.top) + "px";
 }
 
+// Resizing or moving the proof both redraw the whole comparison canvas (full
+// job resolution on a heavy job) on every mousemove - and the browser can
+// deliver mousemove far faster than one of those redraws takes. Without any
+// throttling, a fast drag just piles up events faster than they can be
+// drawn: the proof visibly lags behind the cursor, then "catches up" through
+// a burst of queued redraws once the drag pauses - exactly the "not smooth"
+// feel. Collapsing to at most one redraw per animation frame, always using
+// the latest cursor position (or, for the move drag below, the SUM of every
+// delta since the last frame - not just the latest one, since those are
+// relative, not absolute), keeps it tracking the mouse at the display's own
+// rate and drops the stale, pointless redraws instead of queuing them.
+let proofDragRaf = null, proofDragPendingFn = null;
+function scheduleProofDragUpdate(fn) {
+  proofDragPendingFn = fn;
+  if (proofDragRaf) return;
+  proofDragRaf = requestAnimationFrame(() => {
+    proofDragRaf = null;
+    const run = proofDragPendingFn;
+    proofDragPendingFn = null;
+    if (run) run();
+  });
+}
+
 let proofResizing = false;
 $("proofResizeHandle").addEventListener("mousedown", (e) => {
   e.preventDefault(); // same stray-text-selection issue as the main canvas drag
@@ -2818,22 +2850,25 @@ $("proofResizeHandle").addEventListener("mousedown", (e) => {
 });
 window.addEventListener("mousemove", (e) => {
   if (!proofResizing) return;
-  const img = state.compare.jpegImg;
-  const canvas = $("compareCanvas");
-  const rect = canvas.getBoundingClientRect();
-  if (!img || !rect.width) return;
-  const k = canvas.width / rect.width;
-  // new size = distance from the (fixed) top-left anchor to the cursor,
-  // in the proof's own native pixels, keeping its aspect ratio
-  const canvasX = (e.clientX - rect.left) * k, canvasY = (e.clientY - rect.top) * k;
-  const wScale = (canvasX - state.compare.jpegOffsetX) / img.naturalWidth;
-  const hScale = (canvasY - state.compare.jpegOffsetY) / img.naturalHeight;
-  const newScale = (wScale + hScale) / 2; // average the two axes so a slightly diagonal drag still scales uniformly
-  if (newScale > 0.02) {
-    state.compare.jpegScale = clamp(newScale, 0.02, 40);
-    drawCompare();
-    syncProofWidthField();
-  }
+  const clientX = e.clientX, clientY = e.clientY;
+  scheduleProofDragUpdate(() => {
+    const img = state.compare.jpegImg;
+    const canvas = $("compareCanvas");
+    const rect = canvas.getBoundingClientRect();
+    if (!img || !rect.width) return;
+    const k = canvas.width / rect.width;
+    // new size = distance from the (fixed) top-left anchor to the cursor,
+    // in the proof's own native pixels, keeping its aspect ratio
+    const canvasX = (clientX - rect.left) * k, canvasY = (clientY - rect.top) * k;
+    const wScale = (canvasX - state.compare.jpegOffsetX) / img.naturalWidth;
+    const hScale = (canvasY - state.compare.jpegOffsetY) / img.naturalHeight;
+    const newScale = (wScale + hScale) / 2; // average the two axes so a slightly diagonal drag still scales uniformly
+    if (newScale > 0.02) {
+      state.compare.jpegScale = clamp(newScale, 0.02, 40);
+      drawCompare();
+      syncProofWidthField();
+    }
+  });
 });
 window.addEventListener("mouseup", () => { proofResizing = false; });
 
@@ -2978,6 +3013,7 @@ $("btnFitProof").addEventListener("click", () => {
 });
 
 let proofDragging = false, proofLastX = 0, proofLastY = 0;
+let proofDragPendingDx = 0, proofDragPendingDy = 0;
 $("compareCanvas").addEventListener("mousedown", (e) => {
   if (!state.compare.positioning) return;
   e.preventDefault(); // same stray-text-selection issue as the main canvas drag
@@ -2986,16 +3022,24 @@ $("compareCanvas").addEventListener("mousedown", (e) => {
 });
 window.addEventListener("mousemove", (e) => {
   if (!proofDragging) return;
-  const dx = e.clientX - proofLastX, dy = e.clientY - proofLastY;
-  // the comparison canvas is shown scaled to fit the window (max-width/height:100%),
-  // so convert screen-pixel drag distance into the canvas's own pixel units
-  const canvas = $("compareCanvas");
-  const rect = canvas.getBoundingClientRect();
-  const k = rect.width ? canvas.width / rect.width : 1;
-  state.compare.jpegOffsetX += dx * k;
-  state.compare.jpegOffsetY += dy * k;
+  // accumulate every event's delta since the last applied frame - not just
+  // the latest one, since these are RELATIVE moves (unlike the resize
+  // handler above, which works from an absolute cursor position) - see
+  // scheduleProofDragUpdate()'s own comment
+  proofDragPendingDx += e.clientX - proofLastX;
+  proofDragPendingDy += e.clientY - proofLastY;
   proofLastX = e.clientX; proofLastY = e.clientY;
-  drawCompare();
+  scheduleProofDragUpdate(() => {
+    // the comparison canvas is shown scaled to fit the window (max-width/height:100%),
+    // so convert screen-pixel drag distance into the canvas's own pixel units
+    const canvas = $("compareCanvas");
+    const rect = canvas.getBoundingClientRect();
+    const k = rect.width ? canvas.width / rect.width : 1;
+    state.compare.jpegOffsetX += proofDragPendingDx * k;
+    state.compare.jpegOffsetY += proofDragPendingDy * k;
+    proofDragPendingDx = 0; proofDragPendingDy = 0;
+    drawCompare();
+  });
 });
 window.addEventListener("mouseup", () => { proofDragging = false; });
 $("compareCanvas").addEventListener("wheel", (e) => {
