@@ -2027,6 +2027,29 @@ function screenToCanvasLocal(sx, sy) {
   return { clx, cly };
 }
 
+// Classify a wheel event as "zoom" or "pan" for the whole duration of one
+// continuous gesture (trackpad fingers down -> up, or one continuous mouse-
+// wheel scroll) instead of per-event. Trusting e.ctrlKey on every single
+// event isn't reliable: a Mac trackpad's own pinch-gesture recognizer can
+// briefly flicker ctrlKey=true for one or two events in the middle of an
+// otherwise plain two-finger pan (natural finger-spread drift while
+// scrolling), which made a plain downward drag intermittently jump into a
+// zoom and back - the view "not dragging properly" when scrolling down.
+// Locking the gesture's type from its first event, and only re-evaluating
+// after a real pause (no wheel events for WHEEL_GESTURE_GAP_MS), keeps one
+// continuous pan a pan even if ctrlKey misreports mid-gesture.
+const WHEEL_GESTURE_GAP_MS = 250;
+let wheelGestureIsZoom = null;
+let wheelGestureLastTime = 0;
+function isZoomWheelGesture(e) {
+  const now = performance.now();
+  if (wheelGestureIsZoom === null || now - wheelGestureLastTime > WHEEL_GESTURE_GAP_MS) {
+    wheelGestureIsZoom = e.ctrlKey;
+  }
+  wheelGestureLastTime = now;
+  return wheelGestureIsZoom;
+}
+
 stage.addEventListener("wheel", (e) => {
   // A trackpad's two-finger scroll fires real wheel events too, and on a
   // Mac that's the natural gesture to try for panning - but every wheel
@@ -2038,7 +2061,7 @@ stage.addEventListener("wheel", (e) => {
   // literal Ctrl+wheel - anything else just pans.
   if (panning) return;
   e.preventDefault();
-  if (!e.ctrlKey) {
+  if (!isZoomWheelGesture(e)) {
     state.panX -= e.deltaX; state.panY -= e.deltaY;
     applyTransform();
     scheduleCropEvaluation();
@@ -3219,7 +3242,7 @@ $("compareCanvas").addEventListener("wheel", (e) => {
     if (compareViewDragging) return;
     e.preventDefault();
     const canvas = $("compareCanvas");
-    if (!e.ctrlKey) {
+    if (!isZoomWheelGesture(e)) {
       state.compare.viewPanX -= e.deltaX;
       state.compare.viewPanY -= e.deltaY;
       applyCompareViewTransform();
@@ -3240,7 +3263,7 @@ $("compareCanvas").addEventListener("wheel", (e) => {
   // scale changes while a drag is already in progress
   if (proofDragging) return;
   e.preventDefault();
-  if (!e.ctrlKey) {
+  if (!isZoomWheelGesture(e)) {
     // plain two-finger scroll nudges the proof's position instead of its
     // size - same ctrlKey convention as the main canvas (pinch/Ctrl+wheel
     // = resize, anything else = move)
