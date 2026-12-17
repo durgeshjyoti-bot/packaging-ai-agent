@@ -147,11 +147,28 @@ function showScreen(id) {
    Step 1: choose folder, read TIFF headers cheaply
    ============================================================ */
 $("btnChooseFolder").addEventListener("click", chooseFolder);
+$("btnChooseFiles").addEventListener("click", chooseFiles);
 $("dropZone").addEventListener("click", (e) => { if (e.target.tagName !== "BUTTON") chooseFolder(); });
 
 async function chooseFolder() {
   const result = await window.desktop.chooseJobFolder();
   if (!result) return; // user cancelled the native dialog
+  await loadChosenFiles(result);
+}
+
+// Same load path as chooseFolder(), but for one or two files picked
+// directly (window.desktop.chooseJobFiles()) instead of a whole folder -
+// e.g. spot-checking just a couple of separations without needing them in
+// their own folder first. Everything past the picker itself (header
+// reads, resolution grouping, color assignment) is identical either way,
+// since both resolve to the same {folderPath, folderName, files} shape.
+async function chooseFiles() {
+  const result = await window.desktop.chooseJobFiles();
+  if (!result) return; // user cancelled the native dialog
+  await loadChosenFiles(result);
+}
+
+async function loadChosenFiles(result) {
   const files = result.files;
   state.allFiles = files;
   state.jobFolderPath = result.folderPath;
