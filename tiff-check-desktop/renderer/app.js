@@ -1802,8 +1802,28 @@ async function switchViewMode(rebuildFn) {
   const oldScale = state.scale, oldCropScale = state.cropScale;
   const stageRect = stage.getBoundingClientRect();
   const panXAtStart = state.panX, panYAtStart = state.panY;
+  // rebuildFn (rebuildCropContent/rebuildWholeFileContent) bumps
+  // viewRebuildGeneration as its own first, synchronous statement, before
+  // this call ever awaits anything - so the value it holds right after is
+  // this call's own generation number, with no other switchViewMode call
+  // able to have started in between.
+  const myGeneration = viewRebuildGeneration + 1;
   const applied = await rebuildFn();
   if (applied === false) return;
+  // A second evaluateCropMode() debounce can fire (continued wheel/scrollbar
+  // panning keeps resetting it, and a slow rebuild gives it time to land)
+  // while this call's rebuildFn() above is still awaiting - starting a
+  // second, overlapping switchViewMode() for a newer region. Both calls'
+  // rebuildFn()s are protected from clobbering CONTENT by this same
+  // generation counter (see rebuildCropContent()), but without this check
+  // the pan/scale recenter below is not: whichever call happened to finish
+  // LAST got to overwrite state.panX/panY/scale, even if it was the OLDER
+  // (now-superseded) one - producing a large, incoherent jump away from
+  // wherever the newer call had already correctly placed the view. Only the
+  // most-recently-STARTED call (viewRebuildGeneration still equal to the
+  // generation it assigned itself) is allowed to perform this write; an
+  // older one just quietly leaves whatever the newer call already applied.
+  if (viewRebuildGeneration !== myGeneration) return;
   const canvas = $("mainCanvas");
   // A scrollbar or canvas drag can start WHILE the await above is pending -
   // its handlers write state.panX/panY directly, live, with no lock on them -
