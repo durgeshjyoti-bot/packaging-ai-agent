@@ -2027,27 +2027,32 @@ function screenToCanvasLocal(sx, sy) {
   return { clx, cly };
 }
 
-// Classify a wheel event as "zoom" or "pan" for the whole duration of one
-// continuous gesture (trackpad fingers down -> up, or one continuous mouse-
-// wheel scroll) instead of per-event. Trusting e.ctrlKey on every single
-// event isn't reliable: a Mac trackpad's own pinch-gesture recognizer can
-// briefly flicker ctrlKey=true for one or two events in the middle of an
-// otherwise plain two-finger pan (natural finger-spread drift while
-// scrolling), which made a plain downward drag intermittently jump into a
-// zoom and back - the view "not dragging properly" when scrolling down.
-// Locking the gesture's type from its first event, and only re-evaluating
-// after a real pause (no wheel events for WHEEL_GESTURE_GAP_MS), keeps one
-// continuous pan a pan even if ctrlKey misreports mid-gesture.
-const WHEEL_GESTURE_GAP_MS = 250;
-let wheelGestureIsZoom = null;
-let wheelGestureLastTime = 0;
-function isZoomWheelGesture(e) {
+// Classify each wheel event as "pan", "zoom", or "ignore". Trusting
+// e.ctrlKey on every single event isn't reliable: a Mac trackpad's own
+// pinch-gesture recognizer can misreport ctrlKey=true on a single isolated
+// tick in the middle of an otherwise plain two-finger pan/scroll (natural
+// finger-spread drift), which made a plain downward drag intermittently
+// jump into a zoom - the view "not dragging properly" when scrolling down.
+// A real pinch (or a literal held-Ctrl + wheel) always shows up as a *run*
+// of several consecutive ctrlKey=true events in quick succession, never
+// just one - so require WHEEL_ZOOM_CONFIRM_TICKS consecutive ctrlKey=true
+// events (within WHEEL_GESTURE_GAP_MS of each other) before actually
+// committing to zoom. A lone stray tick is swallowed as a no-op ("ignore")
+// instead of being guessed as either pan or zoom, since its deltaX/deltaY
+// aren't meaningful as a pan nudge either. A gap longer than
+// WHEEL_GESTURE_GAP_MS between events means a new physical gesture, so the
+// streak resets and re-confirms from scratch.
+const WHEEL_GESTURE_GAP_MS = 120;
+const WHEEL_ZOOM_CONFIRM_TICKS = 2;
+let wheelCtrlStreak = 0;
+let wheelLastTime = 0;
+function classifyWheelEvent(e) {
   const now = performance.now();
-  if (wheelGestureIsZoom === null || now - wheelGestureLastTime > WHEEL_GESTURE_GAP_MS) {
-    wheelGestureIsZoom = e.ctrlKey;
-  }
-  wheelGestureLastTime = now;
-  return wheelGestureIsZoom;
+  if (now - wheelLastTime > WHEEL_GESTURE_GAP_MS) wheelCtrlStreak = 0;
+  wheelLastTime = now;
+  if (!e.ctrlKey) { wheelCtrlStreak = 0; return "pan"; }
+  wheelCtrlStreak++;
+  return wheelCtrlStreak >= WHEEL_ZOOM_CONFIRM_TICKS ? "zoom" : "ignore";
 }
 
 stage.addEventListener("wheel", (e) => {
@@ -2061,7 +2066,9 @@ stage.addEventListener("wheel", (e) => {
   // literal Ctrl+wheel - anything else just pans.
   if (panning) return;
   e.preventDefault();
-  if (!isZoomWheelGesture(e)) {
+  const wheelKind = classifyWheelEvent(e);
+  if (wheelKind === "ignore") return;
+  if (wheelKind === "pan") {
     state.panX -= e.deltaX; state.panY -= e.deltaY;
     applyTransform();
     scheduleCropEvaluation();
@@ -3242,7 +3249,9 @@ $("compareCanvas").addEventListener("wheel", (e) => {
     if (compareViewDragging) return;
     e.preventDefault();
     const canvas = $("compareCanvas");
-    if (!isZoomWheelGesture(e)) {
+    const wheelKind = classifyWheelEvent(e);
+    if (wheelKind === "ignore") return;
+    if (wheelKind === "pan") {
       state.compare.viewPanX -= e.deltaX;
       state.compare.viewPanY -= e.deltaY;
       applyCompareViewTransform();
@@ -3263,7 +3272,9 @@ $("compareCanvas").addEventListener("wheel", (e) => {
   // scale changes while a drag is already in progress
   if (proofDragging) return;
   e.preventDefault();
-  if (!isZoomWheelGesture(e)) {
+  const wheelKind2 = classifyWheelEvent(e);
+  if (wheelKind2 === "ignore") return;
+  if (wheelKind2 === "pan") {
     // plain two-finger scroll nudges the proof's position instead of its
     // size - same ctrlKey convention as the main canvas (pinch/Ctrl+wheel
     // = resize, anything else = move)
