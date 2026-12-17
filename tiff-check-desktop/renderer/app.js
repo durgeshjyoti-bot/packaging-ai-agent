@@ -1807,6 +1807,13 @@ async function switchViewMode(rebuildFn) {
   const oldScale = state.scale, oldCropScale = state.cropScale;
   const stageRect = stage.getBoundingClientRect();
   const panXAtStart = state.panX, panYAtStart = state.panY;
+  // Capture the exact file-space point currently shown at the stage's
+  // center, using screenToFilePixels() (already correct under the OLD
+  // pan/scale/rotation/mirror/cropOrigin/cropScale, since nothing below has
+  // touched them yet) - this is the anchor the recenter below will restore,
+  // rather than assuming the new canvas's own geometric center is that same
+  // point (see the comment at the recenter for why that assumption broke).
+  const anchor = screenToFilePixels(stageRect.left + stageRect.width / 2, stageRect.top + stageRect.height / 2);
   // rebuildFn (rebuildCropContent/rebuildWholeFileContent) bumps
   // viewRebuildGeneration as its own first, synchronous statement, before
   // this call ever awaits anything - so the value it holds right after is
@@ -1845,8 +1852,23 @@ async function switchViewMode(rebuildFn) {
   // a wildly different zoom level (and therefore a different-looking patch
   // of the file) every time panning crossed into/out of/between crop regions
   state.scale = clamp(oldScale * (state.cropScale / oldCropScale), 0.02, 400);
-  state.panX = stageRect.width / 2 - (canvas.width / 2) * state.scale + liveDeltaX;
-  state.panY = stageRect.height / 2 - (canvas.height / 2) * state.scale + liveDeltaY;
+  // Re-solve pan so `anchor` (the file point at stage-center before this
+  // call started) lands back at stage-center under the NEW canvas/
+  // cropOrigin/cropScale/rotation - instead of assuming the new canvas's
+  // own geometric center is that point. That assumption only holds when
+  // evaluateCropMode()'s intended crop region (centered on the viewport)
+  // wasn't clamped against a file edge; near an edge the clamped crop's
+  // true center is a different file point than the viewport's actual
+  // center, so the old formula centered the view on the wrong spot - a
+  // visible snap to a different position, repeating every time a rebuild
+  // happened near an edge rather than just once.
+  const ux = (anchor.x - state.cropOrigin.x) / state.cropScale;
+  const uy = (anchor.y - state.cropOrigin.y) / state.cropScale;
+  const { x: clx, y: cly } = rotateLocal(ux, uy, canvas.width, canvas.height, state.rotation);
+  const extraX = state.mirrored ? canvas.width * state.scale : 0;
+  const targetSx = stageRect.width / 2, targetSy = stageRect.height / 2;
+  state.panX = (state.mirrored ? targetSx - extraX + clx * state.scale : targetSx - clx * state.scale) + liveDeltaX;
+  state.panY = targetSy - cly * state.scale + liveDeltaY;
   applyTransform();
   if (state.selectionPlateId) updateSelectionOverlay();
 }
@@ -2285,6 +2307,21 @@ function unrotateLocal(clx, cly, canvasW, canvasH, rotation) {
     case 180: return { x: canvasW - clx, y: canvasH - cly };
     case 270: return { x: canvasH - cly, y: clx };
     default: return { x: clx, y: cly };
+  }
+}
+
+// Forward counterpart of unrotateLocal() above - maps a pre-rotation
+// (file-orientation) crop-local point to its position in the
+// rotation-baked canvas, i.e. exactly undoes unrotateLocal(). canvasW/
+// canvasH are the ALREADY-ROTATED canvas's own dimensions (post
+// rotateCanvas()), same as unrotateLocal() takes - used by switchViewMode()
+// to re-anchor the view on a known file point after a mode switch.
+function rotateLocal(ux, uy, canvasW, canvasH, rotation) {
+  switch (rotation) {
+    case 90: return { x: canvasW - uy, y: ux };
+    case 180: return { x: canvasW - ux, y: canvasH - uy };
+    case 270: return { x: uy, y: canvasH - ux };
+    default: return { x: ux, y: uy };
   }
 }
 
