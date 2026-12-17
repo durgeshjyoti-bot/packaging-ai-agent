@@ -64,6 +64,30 @@ ipcMain.handle("choose-job-folder", async () => {
   return { folderPath, folderName: path.basename(folderPath), files };
 });
 
+// Picking a whole folder pulls in everything under it, which is right for a
+// real job - but checking just one or two plates (a quick spot-check, or a
+// re-send that only touched a couple of separations) doesn't need a folder
+// at all. This lets the operator multi-select individual TIFF/JPEG/JSON
+// files directly instead of being forced to point at their containing
+// folder first.
+ipcMain.handle("choose-job-files", async () => {
+  const result = await dialog.showOpenDialog({
+    properties: ["openFile", "multiSelections"],
+    filters: [{ name: "TIFF plates / JPEG proof / saved colors", extensions: ["tif", "tiff", "jpg", "jpeg", "json"] }]
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  const files = [];
+  for (const filePath of result.filePaths) {
+    const stat = await fs.stat(filePath);
+    files.push({ name: path.basename(filePath), path: filePath, size: stat.size });
+  }
+  // Reports/saved colors still need a folder to live in (see save-report-
+  // file below) - the folder the picked files actually sit in, same as if
+  // that folder had been chosen directly.
+  const folderPath = path.dirname(result.filePaths[0]);
+  return { folderPath, folderName: path.basename(folderPath), files };
+});
+
 ipcMain.handle("read-file", async (_evt, filePath) => {
   const buf = await fs.readFile(filePath);
   return new Uint8Array(buf);
