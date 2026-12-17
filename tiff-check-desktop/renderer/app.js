@@ -749,13 +749,29 @@ function openColorPopover(anchorEl, plate, onApply) {
     cnv.onmousedown = (ev) => { drag.active = true; pick(ev); };
   }
 
+  // onApply() (see the Assign-colors swatch click handler) runs
+  // buildLayerCanvas() - a synchronous, full-resolution per-pixel re-tint of
+  // the ENTIRE plate (up to the 8000px safety cap, i.e. up to ~64 million
+  // pixels) plus a thumbnail redraw - on the main thread. applyLive() used
+  // to call it on every single "input" event, which is fine for the
+  // occasional slow slider nudge but not for a fast drag, and especially
+  // not for typing a number: 3 keystrokes for "100" queued 3 of these full
+  // rebuilds back to back with nothing yielding in between, which on a
+  // heavy job froze/crashed the popover (and the whole renderer) instead of
+  // just updating a color. The popover's own live preview (swatch/hex, wheel)
+  // still updates every tick since that's cheap - only the expensive
+  // external rebuild is debounced, and flushed immediately on close so the
+  // final value a keystroke/drag landed on never gets silently dropped.
+  let applyDebounceTimer = null;
+  function flushApply() { clearTimeout(applyDebounceTimer); applyDebounceTimer = null; onApply(); }
   function applyLive() {
     plate.color = { ...working };
     if (plate.colorKind === "unassigned") plate.colorKind = "normal";
     const hex = rgbToHex(...rgbNow());
     pop.querySelector(".pv-big").style.background = hex;
     pop.querySelector(".pv-hex").textContent = hex.toUpperCase();
-    onApply();
+    clearTimeout(applyDebounceTimer);
+    applyDebounceTimer = setTimeout(flushApply, 120);
   }
 
   function onWinMove(ev) { if (drag.active && currentPick) currentPick(ev); }
@@ -769,6 +785,7 @@ function openColorPopover(anchorEl, plate, onApply) {
     if (!path.includes(pop) && ev.target !== anchorEl) closePopover();
   }
   function closePopover() {
+    if (applyDebounceTimer) flushApply(); // don't drop the last typed/dragged value still pending
     pop.classList.add("hidden");
     window.removeEventListener("mousemove", onWinMove);
     window.removeEventListener("mouseup", onWinUp);
