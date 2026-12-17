@@ -1749,7 +1749,12 @@ function evaluateCropMode() {
   // further panning happened while its own rebuild was in flight (see its
   // own comment) - so each catch-up rebuild keeps the content tracking the
   // thumb instead of leaving it stale until release.
-  if (panning) return;
+  //
+  // wheelPanning is the same guard for a trackpad/wheel pan (see
+  // markWheelPanActive()) - that gesture never touches the `panning` flag
+  // above (which is click-and-drag only), so without this a rebuild could
+  // still kick off mid-swipe and freeze the view/cursor until it finished.
+  if (panning || wheelPanning) return;
   if (!state.hasCappedPlates || !state.plates.length) return;
   const vb = currentViewportFileBounds();
   const viewW = vb.x1 - vb.x0, viewH = vb.y1 - vb.y0;
@@ -2055,6 +2060,33 @@ function classifyWheelEvent(e) {
   return wheelCtrlStreak >= WHEEL_ZOOM_CONFIRM_TICKS ? "zoom" : "ignore";
 }
 
+// evaluateCropMode()'s own "if (panning) return" guard only covers a raw
+// click-and-drag (the `panning` flag below, set between mousedown/mouseup) -
+// it says nothing about an ongoing trackpad/wheel pan, which never touches
+// that flag. scheduleCropEvaluation()'s 180ms debounce only protects against
+// re-triggering on every single wheel tick; during a long continuous
+// two-finger swipe, any natural lull longer than 180ms between delta ticks
+// (common mid-swipe, not just at the start/end) let a full deep-zoom crop
+// rebuild kick off *while the user was still actively scrolling* - freezing
+// the view (and the whole app's cursor, since the rebuild's main-thread
+// orchestration blocks the event loop) for a second or more before it
+// caught up, instead of only ever rebuilding once the pan actually stops.
+// markWheelPanActive() mirrors what mouseup already does for click-drag:
+// suppress rebuilds for as long as wheel ticks keep arriving, and only run
+// the catch-up evaluation once a real pause (WHEEL_PAN_IDLE_MS) shows the
+// gesture has actually ended.
+const WHEEL_PAN_IDLE_MS = 200;
+let wheelPanning = false;
+let wheelPanIdleTimer = null;
+function markWheelPanActive() {
+  wheelPanning = true;
+  clearTimeout(wheelPanIdleTimer);
+  wheelPanIdleTimer = setTimeout(() => {
+    wheelPanning = false;
+    scheduleCropEvaluation();
+  }, WHEEL_PAN_IDLE_MS);
+}
+
 stage.addEventListener("wheel", (e) => {
   // A trackpad's two-finger scroll fires real wheel events too, and on a
   // Mac that's the natural gesture to try for panning - but every wheel
@@ -2071,7 +2103,7 @@ stage.addEventListener("wheel", (e) => {
   if (wheelKind === "pan") {
     state.panX -= e.deltaX; state.panY -= e.deltaY;
     applyTransform();
-    scheduleCropEvaluation();
+    markWheelPanActive();
     return;
   }
   const stageRect = stage.getBoundingClientRect();
