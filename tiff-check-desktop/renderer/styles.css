@@ -163,6 +163,14 @@ input[type="text"], input[type="number"] {
   width: 34px; text-align: right; color: var(--text); font: 600 11px ui-monospace, "SF Mono", Consolas, monospace;
   background: rgba(255,255,255,.05); border-radius: 4px; padding: 2px 4px;
 }
+.cmyk-row input.cmyk-num {
+  width: 34px; text-align: right; color: var(--text); font: 600 11px ui-monospace, "SF Mono", Consolas, monospace;
+  background: rgba(255,255,255,.05); border: 1px solid transparent; border-radius: 4px; padding: 2px 4px;
+  flex: 0 0 auto; -moz-appearance: textfield;
+}
+.cmyk-row input.cmyk-num:focus { outline: none; border-color: var(--accent); background: rgba(255,255,255,.09); }
+.cmyk-row input.cmyk-num::-webkit-outer-spin-button,
+.cmyk-row input.cmyk-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .named-colors { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 4px; }
 .named-colors button {
   flex: 1 1 auto; min-width: 44px; padding: 6px 4px; font-size: 11px; font-weight: 700;
