@@ -83,6 +83,7 @@ input[type="text"], input[type="number"] {
 }
 .load-wrap .drop.drag { border-color: var(--accent); background: var(--panel-2); }
 .load-wrap p { color: var(--text-dim); max-width: 440px; }
+.load-wrap .drop .or-sep { margin: 10px 0 8px; font-size: 12px; max-width: none; }
 .brand-mark { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 6px; }
 .brand-mark img { width: 64px; height: 64px; border-radius: 14px; object-fit: cover; box-shadow: 0 2px 14px rgba(0,0,0,.5); }
 .brand-mark span { color: var(--text-dim); font-size: 12px; letter-spacing: .03em; }
@@ -162,6 +163,14 @@ input[type="text"], input[type="number"] {
   width: 34px; text-align: right; color: var(--text); font: 600 11px ui-monospace, "SF Mono", Consolas, monospace;
   background: rgba(255,255,255,.05); border-radius: 4px; padding: 2px 4px;
 }
+.cmyk-row input.cmyk-num {
+  width: 34px; text-align: right; color: var(--text); font: 600 11px ui-monospace, "SF Mono", Consolas, monospace;
+  background: rgba(255,255,255,.05); border: 1px solid transparent; border-radius: 4px; padding: 2px 4px;
+  flex: 0 0 auto; -moz-appearance: textfield;
+}
+.cmyk-row input.cmyk-num:focus { outline: none; border-color: var(--accent); background: rgba(255,255,255,.09); }
+.cmyk-row input.cmyk-num::-webkit-outer-spin-button,
+.cmyk-row input.cmyk-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .named-colors { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 4px; }
 .named-colors button {
   flex: 1 1 auto; min-width: 44px; padding: 6px 4px; font-size: 11px; font-weight: 700;
@@ -217,7 +226,12 @@ input[type="text"], input[type="number"] {
 }
 .layer-item .lname { flex: 1; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .layer-item input[type="checkbox"] { flex: 0 0 auto; }
-.layer-item .swatch { width: 16px; height: 16px; border-radius: 3px; flex: 0 0 auto; border: 1px solid rgba(0,0,0,.4); }
+.layer-item .swatch { width: 16px; height: 16px; border-radius: 3px; flex: 0 0 auto; border: 1px solid rgba(0,0,0,.4); cursor: pointer; }
+/* Ctrl/Cmd+click a swatch to load that plate's ink as a marching-ants
+   selection on the canvas (see #selectionOverlayCanvas) - same convention as
+   Cmd+clicking a channel thumbnail in Photoshop. This ring just marks which
+   plate is currently loaded. */
+.layer-item .swatch.selected { box-shadow: 0 0 0 2px var(--panel-2), 0 0 0 4px var(--accent); }
 .layer-item .solo-btn {
   flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border-radius: 50%;
   display: flex; align-items: center; justify-content: center; font-size: 10px;
@@ -284,6 +298,20 @@ input[type="text"], input[type="number"] {
 .density-marker::before { left: 50%; top: -7px; width: 1px; height: 6px; transform: translateX(-50%); }
 .density-marker::after { left: 50%; bottom: -7px; width: 1px; height: 6px; transform: translateX(-50%); }
 .density-marker.visible { display: block; }
+/* Photoshop-style "load as selection" marching ants: a Ctrl/Cmd+click on a
+   plate's swatch traces the boundary of that plate's actual ink (not its
+   bounding box), rendered here as two alternating-phase bitmaps swapped on a
+   timer (see updateSelectionOverlay() in app.js) - purely visual, so it must
+   never intercept clicks/drags meant for mainCanvas underneath it. */
+#selectionOverlayCanvas {
+  position: absolute; left: 0; top: 0; pointer-events: none; cursor: default; display: none;
+}
+/* Trapping-check risk overlay (see runTrapCheck() in app.js) - a static
+   (non-animated) highlight, drawn the same way as the selection overlay
+   above and transform-synced alongside it in applyTransform(). */
+#trapOverlayCanvas {
+  position: absolute; left: 0; top: 0; pointer-events: none; cursor: default; display: none;
+}
 #rulerSvg {
   position: absolute; inset: 0; width: 100%; height: 100%;
   pointer-events: none; display: none;
@@ -334,6 +362,8 @@ input[type="text"], input[type="number"] {
 .cl-item input[type="checkbox"] { margin-top: 2px; flex: 0 0 auto; }
 .cl-item .cl-text { flex: 1; font-size: 12px; }
 .cl-item.checked .cl-text { color: var(--ok); text-decoration: line-through; text-decoration-color: var(--border); }
+
+.trap-section #btnCheckTrapping { margin-top: 2px; }
 .cl-item .cl-note {
   width: 100%; margin-top: 4px; font-size: 11px; background: var(--panel-2);
   border: 1px solid var(--border); border-radius: 3px; padding: 3px 5px; color: var(--text);
@@ -375,7 +405,22 @@ input[type="text"], input[type="number"] {
   background: var(--accent); border: 2px solid #fff; border-radius: 3px;
   cursor: nwse-resize; box-shadow: 0 1px 4px rgba(0,0,0,.6); z-index: 2;
 }
+/* The visible square stays small so it doesn't cover much of the image, but
+   a 16x16 target is fiddly to actually grab - this invisible pad widens
+   the clickable/draggable area around it without changing how it looks. */
+.proof-resize-handle::before {
+  content: ""; position: absolute; top: -12px; left: -12px; right: -12px; bottom: -12px;
+  cursor: nwse-resize;
+}
 .proof-resize-handle.hidden { display: none; }
+.proof-resize-handle.snapped { background: #4caf50; }
+.proof-dim-label {
+  position: absolute; background: rgba(0,0,0,.75); color: #fff; font-size: 11px;
+  padding: 2px 6px; border-radius: 3px; pointer-events: none; white-space: nowrap; z-index: 2;
+  transform: translate(-50%, -50%);
+}
+.proof-dim-label-h { transform: translate(-50%, -50%) rotate(-90deg); }
+.proof-dim-label.hidden { display: none; }
 .compare-wrap .chint { color: var(--text-dim); font-size: 12px; }
 .dpi-field { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-dim); white-space: nowrap; }
 .dpi-field input {

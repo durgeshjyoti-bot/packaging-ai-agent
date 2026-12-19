@@ -34,7 +34,9 @@ const state = {
   cropOrigin: { x: 0, y: 0 },
   cropScale: 1, // real file pixels per mainCanvas pixel (whole-file mode recomputes this each build)
   cropBounds: null, // {x0,y0,x1,y1} the current crop covers, in real file pixels
-  hasCappedPlates: false
+  hasCappedPlates: false,
+  selectionPlateId: null, // Ctrl/Cmd+click a plate's swatch to load its ink as a selection - see updateSelectionOverlay()
+  trapResults: [] // [{idA, idB, riskCount}], sorted worst-first - see runTrapCheck()
 };
 
 const FALLBACK_PALETTE = ["#808080", "#ff8c00", "#8a2be2", "#8b4513", "#20b2aa", "#dc143c", "#2e8b57", "#4169e1"];
@@ -145,11 +147,28 @@ function showScreen(id) {
    Step 1: choose folder, read TIFF headers cheaply
    ============================================================ */
 $("btnChooseFolder").addEventListener("click", chooseFolder);
+$("btnChooseFiles").addEventListener("click", chooseFiles);
 $("dropZone").addEventListener("click", (e) => { if (e.target.tagName !== "BUTTON") chooseFolder(); });
 
 async function chooseFolder() {
   const result = await window.desktop.chooseJobFolder();
   if (!result) return; // user cancelled the native dialog
+  await loadChosenFiles(result);
+}
+
+// Same load path as chooseFolder(), but for one or two files picked
+// directly (window.desktop.chooseJobFiles()) instead of a whole folder -
+// e.g. spot-checking just a couple of separations without needing them in
+// their own folder first. Everything past the picker itself (header
+// reads, resolution grouping, color assignment) is identical either way,
+// since both resolve to the same {folderPath, folderName, files} shape.
+async function chooseFiles() {
+  const result = await window.desktop.chooseJobFiles();
+  if (!result) return; // user cancelled the native dialog
+  await loadChosenFiles(result);
+}
+
+async function loadChosenFiles(result) {
   const files = result.files;
   state.allFiles = files;
   state.jobFolderPath = result.folderPath;
@@ -255,6 +274,7 @@ async function finalizePlateSelection(headerList) {
   state.plates = [];
   state.fallbackIdx = 0;
   state.hasCappedPlates = false; // decodePlate() sets this back to true per-plate as needed
+  invalidateTileCache(); // a second job loaded without restarting must not reuse the previous file's cached tiles
   let i = 0;
   for (const h of headerList) {
     i++;
@@ -519,14 +539,24 @@ const NAMED_COLORS = [
   { label: "M", title: "Process Magenta", cmyk: { c: 0, m: 100, y: 0, k: 0 } },
   { label: "Y", title: "Process Yellow", cmyk: { c: 0, m: 0, y: 100, k: 0 } },
   { label: "K", title: "Process Black", cmyk: { c: 0, m: 0, y: 0, k: 100 } },
-  { label: "White", title: "White ink (tinted for visibility)", cmyk: { c: 0, m: 0, y: 0, k: 0 }, kind: "white" },
+  // 30% K rather than true 0-ink white - true white renders as literally
+  // nothing against the white canvas/page background, which made this quick
+  // pick look like a no-op. 30% is enough to make a white plate's actual
+  // ink coverage pattern visible at a glance, the same reason colorKind
+  // "white" already re-tints a near-white composite pixel for display (see
+  // the two `plate.colorKind === "white"` checks below) - this just makes
+  // the DEFAULT assigned color itself follow that same visibility intent
+  // instead of starting invisible until manually dragged off 0.
+  { label: "White", title: "White ink (shown as 30% black for visibility)", cmyk: { c: 0, m: 0, y: 0, k: 30 }, kind: "white" },
   { label: "Varnish", title: "Varnish/coating", cmyk: { c: 0, m: 0, y: 0, k: 0 }, kind: "varnish" }
 ];
 const PRESETS = [
+  { label: "Red", cmyk: { c: 0, m: 100, y: 100, k: 0 } },
   { label: "Orange", cmyk: { c: 0, m: 50, y: 100, k: 0 } },
   { label: "Green", cmyk: { c: 75, m: 0, y: 100, k: 0 } },
-  { label: "Violet", cmyk: { c: 60, m: 70, y: 0, k: 0 } },
+  { label: "Purple", cmyk: { c: 60, m: 70, y: 0, k: 0 } },
   { label: "Brown", cmyk: { c: 20, m: 60, y: 90, k: 40 } },
+  { label: "Dark Brown", cmyk: { c: 30, m: 65, y: 80, k: 60 } },
   { label: "Gray 50%", cmyk: { c: 0, m: 0, y: 0, k: 50 } }
 ];
 
@@ -541,17 +571,23 @@ function openColorPopover(anchorEl, plate, onApply) {
 
   function rgbNow() { return cmykToRgb(working.c, working.m, working.y, working.k); }
 
+  // Writes a numeric value into a row's number-input readout, but never
+  // while the operator is actively typing in that exact field - otherwise
+  // every synced redraw (which syncSpans() is, from a slider drag too)
+  // would stomp on a half-typed value and move the cursor/selection,
+  // making it effectively impossible to type a number in at all.
+  function setNumField(id, value) {
+    const el = pop.querySelector("#" + id);
+    if (document.activeElement !== el) el.value = value;
+  }
   function syncSpans() {
-    ["C", "M", "Y", "K"].forEach(ch => {
-      const row = pop.querySelector("#s" + ch).parentElement;
-      row.querySelector("span").textContent = working[ch.toLowerCase()];
-    });
+    ["C", "M", "Y", "K"].forEach(ch => setNumField("n" + ch, working[ch.toLowerCase()]));
     // the V (brightness) row's value readout - was left permanently empty
     // (just its styled background box, with nothing ever written into it),
     // which looked like a stray disconnected bar floating past the slider
     const vPct = Math.round(rgbToHsv(...rgbNow()).v * 100);
     pop.querySelector("#pvValue").value = vPct;
-    pop.querySelector("#pvValueSpan").textContent = vPct;
+    setNumField("pvValueNum", vPct);
   }
 
   function render() {
@@ -566,22 +602,38 @@ function openColorPopover(anchorEl, plate, onApply) {
         <canvas id="pvWheel" width="120" height="120"></canvas>
         <div class="meta" style="color:#9aa1ab;">Click the wheel for hue/saturation</div>
       </div>
-      <div class="cmyk-row"><label>V</label><input type="range" id="pvValue" min="0" max="100" value="${Math.round(rgbToHsv(r,g,b).v*100)}"><span id="pvValueSpan">${Math.round(rgbToHsv(r,g,b).v*100)}</span></div>
+      <div class="cmyk-row"><label>V</label><input type="range" id="pvValue" min="0" max="100" value="${Math.round(rgbToHsv(r,g,b).v*100)}"><input type="number" class="cmyk-num" id="pvValueNum" min="0" max="100" value="${Math.round(rgbToHsv(r,g,b).v*100)}"></div>
       <div class="pv-section-label">CMYK</div>
-      <div class="cmyk-row"><label>C</label><input type="range" id="sC" min="0" max="100" value="${working.c}"><span>${working.c}</span></div>
-      <div class="cmyk-row"><label>M</label><input type="range" id="sM" min="0" max="100" value="${working.m}"><span>${working.m}</span></div>
-      <div class="cmyk-row"><label>Y</label><input type="range" id="sY" min="0" max="100" value="${working.y}"><span>${working.y}</span></div>
-      <div class="cmyk-row"><label>K</label><input type="range" id="sK" min="0" max="100" value="${working.k}"><span>${working.k}</span></div>
+      <div class="cmyk-row"><label>C</label><input type="range" id="sC" min="0" max="100" value="${working.c}"><input type="number" class="cmyk-num" id="nC" min="0" max="100" value="${working.c}"></div>
+      <div class="cmyk-row"><label>M</label><input type="range" id="sM" min="0" max="100" value="${working.m}"><input type="number" class="cmyk-num" id="nM" min="0" max="100" value="${working.m}"></div>
+      <div class="cmyk-row"><label>Y</label><input type="range" id="sY" min="0" max="100" value="${working.y}"><input type="number" class="cmyk-num" id="nY" min="0" max="100" value="${working.y}"></div>
+      <div class="cmyk-row"><label>K</label><input type="range" id="sK" min="0" max="100" value="${working.k}"><input type="number" class="cmyk-num" id="nK" min="0" max="100" value="${working.k}"></div>
       <div class="pv-section-label">Presets</div>
       <div class="presets" id="pvPresets"></div>
       <div class="close-row"><button id="pvClose" class="primary">Done</button></div>
     `;
+    // Typing a value directly (vs. only dragging the slider) needs the
+    // number input kept in sync with its range sibling in both directions,
+    // and the typed value clamped/rounded only once the operator leaves the
+    // field (on every keystroke would fight an in-progress "2" on the way
+    // to typing "20") - working[] itself still updates live on every
+    // keystroke so the preview/swatch tracks what's typed so far.
     ["C", "M", "Y", "K"].forEach(ch => {
       const input = pop.querySelector("#s" + ch);
+      const numInput = pop.querySelector("#n" + ch);
       input.addEventListener("input", () => {
         working[ch.toLowerCase()] = +input.value;
         syncSpans(); drawWheel(); applyLive();
       });
+      numInput.addEventListener("input", () => {
+        const v = numInput.value === "" ? 0 : +numInput.value;
+        if (Number.isNaN(v)) return;
+        working[ch.toLowerCase()] = clamp(Math.round(v), 0, 100);
+        input.value = working[ch.toLowerCase()];
+        drawWheel(); applyLive();
+      });
+      numInput.addEventListener("blur", () => { numInput.value = working[ch.toLowerCase()]; });
+      numInput.addEventListener("keydown", (e) => { if (e.key === "Enter") numInput.blur(); });
     });
     pop.querySelector("#pvValue").addEventListener("input", (e) => {
       const hsv = rgbToHsv(...rgbNow());
@@ -592,6 +644,23 @@ function openColorPopover(anchorEl, plate, onApply) {
       pop.querySelector("#sY").value = c2.y; pop.querySelector("#sK").value = c2.k;
       syncSpans(); drawWheel(); applyLive();
     });
+    const pvValueNum = pop.querySelector("#pvValueNum");
+    pvValueNum.addEventListener("input", () => {
+      const v = pvValueNum.value === "" ? 0 : +pvValueNum.value;
+      if (Number.isNaN(v)) return;
+      const vClamped = clamp(Math.round(v), 0, 100);
+      const hsv = rgbToHsv(...rgbNow());
+      const [r2, g2, b2] = hsvToRgb(hsv.h, hsv.s, vClamped / 100);
+      working = rgbToApproxCmyk(r2, g2, b2);
+      pop.querySelector("#pvValue").value = vClamped;
+      pop.querySelector("#sC").value = working.c; pop.querySelector("#sM").value = working.m;
+      pop.querySelector("#sY").value = working.y; pop.querySelector("#sK").value = working.k;
+      setNumField("nC", working.c); setNumField("nM", working.m);
+      setNumField("nY", working.y); setNumField("nK", working.k);
+      drawWheel(); applyLive();
+    });
+    pvValueNum.addEventListener("blur", () => { pvValueNum.value = Math.round(rgbToHsv(...rgbNow()).v * 100); });
+    pvValueNum.addEventListener("keydown", (e) => { if (e.key === "Enter") pvValueNum.blur(); });
 
     function pickColor(cmyk, kind) {
       working = { ...cmyk };
@@ -680,13 +749,29 @@ function openColorPopover(anchorEl, plate, onApply) {
     cnv.onmousedown = (ev) => { drag.active = true; pick(ev); };
   }
 
+  // onApply() (see the Assign-colors swatch click handler) runs
+  // buildLayerCanvas() - a synchronous, full-resolution per-pixel re-tint of
+  // the ENTIRE plate (up to the 8000px safety cap, i.e. up to ~64 million
+  // pixels) plus a thumbnail redraw - on the main thread. applyLive() used
+  // to call it on every single "input" event, which is fine for the
+  // occasional slow slider nudge but not for a fast drag, and especially
+  // not for typing a number: 3 keystrokes for "100" queued 3 of these full
+  // rebuilds back to back with nothing yielding in between, which on a
+  // heavy job froze/crashed the popover (and the whole renderer) instead of
+  // just updating a color. The popover's own live preview (swatch/hex, wheel)
+  // still updates every tick since that's cheap - only the expensive
+  // external rebuild is debounced, and flushed immediately on close so the
+  // final value a keystroke/drag landed on never gets silently dropped.
+  let applyDebounceTimer = null;
+  function flushApply() { clearTimeout(applyDebounceTimer); applyDebounceTimer = null; onApply(); }
   function applyLive() {
     plate.color = { ...working };
     if (plate.colorKind === "unassigned") plate.colorKind = "normal";
     const hex = rgbToHex(...rgbNow());
     pop.querySelector(".pv-big").style.background = hex;
     pop.querySelector(".pv-hex").textContent = hex.toUpperCase();
-    onApply();
+    clearTimeout(applyDebounceTimer);
+    applyDebounceTimer = setTimeout(flushApply, 120);
   }
 
   function onWinMove(ev) { if (drag.active && currentPick) currentPick(ev); }
@@ -700,6 +785,7 @@ function openColorPopover(anchorEl, plate, onApply) {
     if (!path.includes(pop) && ev.target !== anchorEl) closePopover();
   }
   function closePopover() {
+    if (applyDebounceTimer) flushApply(); // don't drop the last typed/dragged value still pending
     pop.classList.add("hidden");
     window.removeEventListener("mousemove", onWinMove);
     window.removeEventListener("mouseup", onWinUp);
@@ -803,6 +889,9 @@ function enterViewer() {
   state.cropBounds = null;
   state.cropOrigin = { x: 0, y: 0 };
   state.cropScale = 1;
+  state.selectionPlateId = null;
+  updateSelectionOverlay();
+  resetTrapCheck();
   loadChecklistState();
   flushPendingApprovalsNow();
   recomposite();
@@ -826,7 +915,7 @@ function renderLayerList() {
       <span class="drag-handle">⠿</span>
       <span class="seq">${i + 1}</span>
       <input type="checkbox" ${plate.visible ? "checked" : ""}>
-      <span class="swatch" style="background:${cmykHex(plate.color)}"></span>
+      <span class="swatch${state.selectionPlateId === id ? " selected" : ""}" style="background:${cmykHex(plate.color)}" title="Ctrl/Cmd+click: load this plate's ink as a selection outline"></span>
       <span class="lname" title="${plate.name}">${plate.name}</span>
       <button class="solo-btn" title="Solo this plate">◎</button>
     `;
@@ -838,6 +927,14 @@ function renderLayerList() {
       e.stopPropagation();
       state.plates.forEach(p => p.visible = (p.id === id));
       renderLayerList(); recomposite();
+    });
+    row.querySelector(".swatch").addEventListener("click", (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.stopPropagation();
+      state.selectionPlateId = state.selectionPlateId === id ? null : id;
+      renderLayerList();
+      updateSelectionOverlay();
+      updateTrapHighlightForSelection();
     });
     row.addEventListener("dragstart", () => row.classList.add("dragging"));
     row.addEventListener("dragend", () => { row.classList.remove("dragging"); persistOrderFromDom(); });
@@ -906,12 +1003,14 @@ function rotateCanvas(src, degrees) {
 async function recomposite() {
   if (!state.plates.length) return;
   invalidateWholeFileCompositeCache();
+  invalidateTileCache();
   if (state.cropMode) {
     await rebuildCropContent(state.cropBounds.x0, state.cropBounds.y0, state.cropBounds.x1, state.cropBounds.y1);
   } else {
     rebuildWholeFileContent();
   }
   applyTransform();
+  if (state.selectionPlateId) updateSelectionOverlay();
 }
 
 // Builds the whole-file (capped-resolution) composite as a standalone
@@ -970,40 +1069,191 @@ function rebuildWholeFileContent() {
   state.cropScale = ref ? ref.width / preRotW : 1;
 }
 
+// Tile cache for deep-zoom crop mode: rebuildCropContent() used to always
+// recompute its ENTIRE buffered margin region from scratch on every call,
+// even for territory it had already rendered moments earlier (e.g. panning
+// back the way you came). No amount of further offloading/parallelizing that
+// per-call work (see tintCropOnWorker/compositeCropOnWorker above) closes the
+// gap with how Photoshop actually feels, because Photoshop never recomputes
+// already-rendered territory at all - it keeps a tile cache and just picks
+// already-ready tiles back up. This is that cache, scoped to slot into the
+// existing rebuildCropContent() call rather than a full viewport/atlas
+// rewrite (which would touch pan, zoom, rotation, mirroring, the selection
+// and trapping overlays, and export/compare snapshots - i.e. nearly
+// everything, for one session's worth of change) while still delivering the
+// real benefit: a rebuild only does fetch+composite work for the tiles it
+// doesn't already have, and a rebuild that lands entirely within
+// already-seen territory costs almost nothing.
+//
+// Tiles are cached PRE-rotation/mirroring - those are purely display-time
+// transforms (see rotateCanvas()/mirrorCanvas()), so a tile rendered while
+// viewing unrotated stays valid after a rotate; only the final assembly
+// step's own rotation argument needs to change. invalidateTileCache() is
+// still called alongside invalidateWholeFileCompositeCache() in recomposite()
+// for simplicity (that cache DOES bake rotation into its cached pixels, so it
+// has no choice) - losing the tile cache on a rotate/color/visibility/order
+// change is a one-time, non-performance-critical cost, not a correctness
+// requirement for tiles specifically.
+const TILE_SIZE = 1536;
+// Purely a memory/cleanup target, not a correctness bound: a single
+// rebuildCropContent() call's buffered region can be up to CANVAS_SAFE_DIM
+// (8000) file pixels wide, which at TILE_SIZE=1536 can overlap up to 7 tile
+// indices per axis depending on alignment - i.e. up to ~49 tiles for ONE
+// in-flight rebuild, well above any modest cap. evictExcessTiles() below
+// always protects the calling rebuild's own tile set no matter how large it
+// is, so this number only controls how aggressively OTHER, no-longer-visited
+// tiles get dropped between rebuilds.
+const TILE_CACHE_MAX = 48;
+let tileCache = new Map(); // "tileX,tileY" -> ImageBitmap, insertion order = LRU order
+let tileRenderInFlight = new Map(); // "tileX,tileY" -> Promise<ImageBitmap>, dedupes concurrent requests
+let tileCacheGeneration = 0;
+
+function invalidateTileCache() {
+  for (const bitmap of tileCache.values()) bitmap.close();
+  tileCache.clear();
+  tileRenderInFlight.clear();
+  tileCacheGeneration++; // tells any render already in flight not to store its result - see getOrRenderTile()
+}
+
+// Trims the cache back to TILE_CACHE_MAX, oldest-first, but never touches a
+// key in protectedKeys - the tile set the CURRENT rebuild just
+// fetched/rendered and still needs for its own assembly step below. Without
+// this exclusion, a single heavy rebuild needing more tiles than the cap
+// could have its own earlier tiles evicted by its own later ones before it
+// ever got to use them.
+function evictExcessTiles(protectedKeys) {
+  if (tileCache.size <= TILE_CACHE_MAX) return;
+  for (const key of tileCache.keys()) {
+    if (tileCache.size <= TILE_CACHE_MAX) break;
+    if (protectedKeys.has(key)) continue;
+    tileCache.get(key).close();
+    tileCache.delete(key);
+  }
+}
+
+// Returns a cached tile if we have one (bumping it to most-recently-used),
+// joins an already in-flight render for the same tile if one exists, or
+// starts a new one. A tile is always rendered unrotated - rotation is
+// applied once, in the final assembly step below, not per tile.
+function getOrRenderTile(tileX, tileY, ref) {
+  const key = tileX + "," + tileY;
+  const cached = tileCache.get(key);
+  if (cached) { tileCache.delete(key); tileCache.set(key, cached); return Promise.resolve(cached); }
+  const inFlight = tileRenderInFlight.get(key);
+  if (inFlight) return inFlight;
+
+  const myGeneration = tileCacheGeneration;
+  const tx0 = tileX * TILE_SIZE, ty0 = tileY * TILE_SIZE;
+  const tx1 = Math.min(tx0 + TILE_SIZE, ref.width), ty1 = Math.min(ty0 + TILE_SIZE, ref.height);
+  const tw = tx1 - tx0, th = ty1 - ty0;
+  const visiblePlates = state.order.map(plateById).filter(p => p.visible);
+
+  // Same staggered-dispatch reasoning as rebuildCropContent used to apply
+  // directly (see git history) - getPlateCropCanvas() does real synchronous
+  // work before it ever reaches a worker, so this still yields one tick
+  // between each plate's dispatch rather than firing them all before the
+  // first await is reached.
+  const promise = (async () => {
+    const bitmapPromises = [];
+    for (const p of visiblePlates) {
+      bitmapPromises.push(getPlateCropCanvas(p, tx0, ty0, tw, th));
+      if (bitmapPromises.length < visiblePlates.length) await new Promise(r => setTimeout(r, 0));
+    }
+    const bitmaps = await Promise.all(bitmapPromises);
+    const layers = visiblePlates.map(p => ({ isComposite: !!p.isComposite }));
+    const bitmap = await compositeCropOnWorker(tw, th, layers, bitmaps, 0);
+    tileRenderInFlight.delete(key);
+    // If invalidateTileCache() ran while this was in flight, this tile's
+    // bitmap is still correct for whoever is awaiting it (it was rendered
+    // from the inputs valid at request time) - it's just not worth storing
+    // under a generation that's already been thrown away.
+    if (myGeneration === tileCacheGeneration) tileCache.set(key, bitmap);
+    return bitmap;
+  })();
+  tileRenderInFlight.set(key, promise);
+  return promise;
+}
+
 // Builds mainCanvas from the TRUE full-resolution source data for just the
 // [x0,x1)x[y0,y1) region (real file pixels) - this is what lets a file too
 // large for one safe canvas still be inspected pixel-for-pixel once zoomed
 // in close enough that the region itself fits safely.
+//
+// Works in TILE_SIZE-aligned tiles via getOrRenderTile() above rather than
+// fetching+compositing the whole [x0,x1)x[y0,y1) region directly every time -
+// a tile already rendered by an earlier call (e.g. panning back over
+// territory already seen) resolves instantly instead of repeating real
+// fetch/composite work, and a tile never seen before is the only part that
+// pays for it, bounded to that one tile instead of the whole buffered
+// region.
+//
 // Shared with rebuildWholeFileContent() above via viewRebuildGeneration:
 // bumped at the start of either rebuild path and captured here at this
 // call's start; if that shared counter has moved on by the time this call's
-// awaited worker job comes back - because a newer crop rebuild OR a
-// whole-file switch ran to completion first - this result is stale (the
-// user panned further, zoomed out past the crop threshold, or toggled
-// something else, before this finished) and must be dropped instead of
-// clobbering the newer view.
+// awaited work comes back - because a newer crop rebuild OR a whole-file
+// switch ran to completion first - this result is stale (the user panned
+// further, zoomed out past the crop threshold, or toggled something else,
+// before this finished) and must be dropped instead of clobbering the newer
+// view.
 let viewRebuildGeneration = 0;
 async function rebuildCropContent(x0, y0, x1, y1) {
   const myGeneration = ++viewRebuildGeneration;
   const cw = x1 - x0, ch = y1 - y0;
-  const tmp = document.createElement("canvas");
-  tmp.width = cw; tmp.height = ch;
-  const ctx = tmp.getContext("2d");
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, cw, ch);
-  for (const id of state.order) {
-    const plate = plateById(id);
-    if (!plate.visible) continue;
-    const cropCanvas = await getPlateCropCanvas(plate, x0, y0, cw, ch);
-    if (myGeneration !== viewRebuildGeneration) return false; // superseded mid-flight
-    ctx.globalCompositeOperation = plate.isComposite ? "source-over" : "multiply";
-    ctx.drawImage(cropCanvas, 0, 0);
+  const ref = state.plates[0];
+
+  const tileX0 = Math.floor(x0 / TILE_SIZE), tileX1 = Math.floor((x1 - 1) / TILE_SIZE);
+  const tileY0 = Math.floor(y0 / TILE_SIZE), tileY1 = Math.floor((y1 - 1) / TILE_SIZE);
+  const tileCoords = [];
+  for (let ty = tileY0; ty <= tileY1; ty++) {
+    for (let tx = tileX0; tx <= tileX1; tx++) tileCoords.push([tx, ty]);
   }
-  ctx.globalCompositeOperation = "source-over";
-  const rotated = rotateCanvas(tmp, state.rotation);
+  // getOrRenderTile(), for a not-yet-cached tile, runs real synchronous work
+  // (its first plate's getPlateCropCanvas() call) before its own first
+  // await - calling it for every tile back to back here, with nothing
+  // suspending until Promise.all() itself, would pile ALL of those tiles'
+  // first-plate fetches into one block, the exact same shape of problem the
+  // per-plate stagger inside getOrRenderTile() already solves WITHIN one
+  // tile, just one level up. Yielding one tick between each tile's dispatch
+  // keeps every rebuild chunked at true tile granularity instead of only
+  // chunking by plate within an accidentally-still-single mega-block of tiles.
+  const tileKeys = [];
+  const tilePromises = [];
+  const tileOffsets = []; // each tile's file-pixel top-left, relative to x0/y0
+  for (let i = 0; i < tileCoords.length; i++) {
+    const [tx, ty] = tileCoords[i];
+    const key = tx + "," + ty;
+    // Only an actually-new render does real synchronous work worth yielding
+    // around - a tile that's already cached or already being rendered for
+    // another in-flight rebuild resolves with no fresh work, so skipping the
+    // yield there avoids piling needless setTimeout(0) delay onto a mostly-
+    // or fully-cached rebuild (see getOrRenderTile() for why a fresh one
+    // needs the yield at all).
+    const alreadyHandled = tileCache.has(key) || tileRenderInFlight.has(key);
+    tileKeys.push(key);
+    tilePromises.push(getOrRenderTile(tx, ty, ref));
+    tileOffsets.push({ x: tx * TILE_SIZE - x0, y: ty * TILE_SIZE - y0 });
+    if (!alreadyHandled && i < tileCoords.length - 1) await new Promise(r => setTimeout(r, 0));
+  }
+  const tileBitmaps = await Promise.all(tilePromises);
+  evictExcessTiles(new Set(tileKeys));
+  if (myGeneration !== viewRebuildGeneration) return false; // superseded mid-flight - cached tiles stay cached either way
+
+  // Each tile bitmap above is a CACHED, reused object, but
+  // compositeCropOnWorker() always transfers its bitmaps list to the worker,
+  // which would detach/consume the originals - so assembly gets disposable
+  // clones instead. createImageBitmap() on an existing ImageBitmap makes an
+  // independent copy without the main thread doing a synchronous pixel copy
+  // itself (same reasoning as the non-capped-plate path in
+  // getPlateCropCanvas() below already relies on).
+  const tileClones = await Promise.all(tileBitmaps.map(b => createImageBitmap(b)));
+  if (myGeneration !== viewRebuildGeneration) { tileClones.forEach(b => b.close()); return false; }
+  const layers = tileOffsets.map(o => ({ isComposite: true, x: o.x, y: o.y }));
+  const composited = await compositeCropOnWorker(cw, ch, layers, tileClones, state.rotation);
+  if (myGeneration !== viewRebuildGeneration) { composited.close(); return false; } // superseded mid-flight
   const canvas = $("mainCanvas");
-  canvas.width = rotated.width; canvas.height = rotated.height;
-  canvas.getContext("2d").drawImage(rotated, 0, 0);
+  canvas.width = composited.width; canvas.height = composited.height;
+  canvas.getContext("2d").drawImage(composited, 0, 0);
+  composited.close();
   state.cropMode = true;
   state.cropOrigin = { x: x0, y: y0 };
   state.cropScale = 1; // a crop is always built at true 1:1 native resolution
@@ -1029,62 +1279,499 @@ async function rebuildCropContent(x0, y0, x1, y1) {
 // 32-bit value instead of four separate byte writes (a standard canvas
 // perf technique - safe here since every desktop Electron build runs on
 // little-endian hardware).
-// A single reusable worker handles the expensive per-pixel re-tint path
-// below (see crop-worker.js and getPlateCropCanvas's own comment for why),
-// correlating requests/responses by an incrementing job id.
+// A single reusable worker handles the trapping-check and "load as
+// selection" jobs below (see crop-worker.js) - these cache state
+// (trapCache) on whichever worker instance ran the analysis, so they always
+// target this one specific worker, correlating requests/responses by an
+// incrementing job id.
 const cropWorker = new Worker("crop-worker.js");
 let cropWorkerNextJobId = 1;
 const cropWorkerPending = new Map();
-cropWorker.onmessage = (e) => {
-  const { jobId, bitmap } = e.data;
+function handleCropWorkerMessage(e) {
+  const { jobId, bitmap, bitmapA, bitmapB, pairs, overviewBitmap, worstExample, neighborCount, riskCount, exampleX, exampleY, neighbors } = e.data;
   const pending = cropWorkerPending.get(jobId);
   cropWorkerPending.delete(jobId);
-  if (pending) pending.resolve(bitmap);
-};
+  if (!pending) return;
+  if (pairs) pending.resolve({ pairs, overviewBitmap, worstExample });
+  else if (bitmapA) pending.resolve({ bitmapA, bitmapB });
+  else if (neighborCount !== undefined) pending.resolve({ bitmap, riskCount, neighborCount, exampleX, exampleY, neighbors });
+  else pending.resolve(bitmap);
+}
+cropWorker.onmessage = handleCropWorkerMessage;
+
+// The per-pixel re-tint job (the default, type-less message crop-worker.js
+// handles) is the dominant cost of a deep-zoom crop rebuild on a heavy job -
+// measured at ~1.7s wall-clock for a single ~7000x7000 region with several
+// safety-capped plates, run one plate at a time on the one worker above.
+// That's what made panning on a heavy file never really feel like Photoshop:
+// no amount of margin/debounce tuning helps once a single rebuild itself
+// takes over a second. Unlike the trap/edge jobs, a tint job is fully
+// self-contained (every input it needs travels in the message itself, no
+// reliance on trapCache or any other state left on a specific worker
+// instance) - so, unlike cropWorker above, these can be spread across a
+// small pool of extra worker instances and genuinely run in parallel on
+// separate cores instead of queuing up behind each other on one thread.
+// cropWorker itself is included in the pool (it's an identical script, just
+// also used for trap/edge jobs), so nothing is left idle on a one-plate job.
+const TINT_POOL_EXTRA = Math.max(0, Math.min(4, (navigator.hardwareConcurrency || 4) - 1));
+const tintWorkerPool = [cropWorker];
+for (let i = 0; i < TINT_POOL_EXTRA; i++) {
+  const w = new Worker("crop-worker.js");
+  w.onmessage = handleCropWorkerMessage;
+  tintWorkerPool.push(w);
+}
+let tintWorkerRoundRobin = 0;
 function tintCropOnWorker(cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows) {
   return new Promise((resolve) => {
     const jobId = cropWorkerNextJobId++;
     cropWorkerPending.set(jobId, { resolve });
-    cropWorker.postMessage(
+    const worker = tintWorkerPool[tintWorkerRoundRobin % tintWorkerPool.length];
+    tintWorkerRoundRobin++;
+    worker.postMessage(
       { jobId, cw, ch, vx0, vx1, vy0, vy1, srcW, x0, rgb, grayRows },
       [grayRows.buffer]
     );
   });
 }
 
-// Async only because the (!isComposite) branch below offloads its work to a
-// worker and awaits the result - the other two branches are already
-// synchronous-fast (one GPU drawImage, or a handful of bulk TypedArray row
-// copies) and just return immediately, so callers never actually wait on
-// those paths. Returns either a <canvas> (the two fast branches) or an
-// ImageBitmap (the worker branch) - rebuildCropContent's drawImage() call
-// accepts either one identically.
+// Blends every visible plate's cropped bitmap (see getPlateCropCanvas below,
+// which now always hands back an ImageBitmap) plus the rotation into one
+// final image, entirely on a worker - see the "composite" job in
+// crop-worker.js for why: after tintCropOnWorker() above spread the per-plate
+// re-tint work across the pool, the synchronous multiply-blend of several
+// huge canvases back on the main thread (plus the final draw onto the real
+// mainCanvas) turned out to cost as much as that fetch step, so it's the
+// other half of the same stutter. Self-contained like a tint job, so this can
+// land on any pool worker too, not just cropWorker.
+function compositeCropOnWorker(cw, ch, layers, bitmaps, rotation) {
+  return new Promise((resolve) => {
+    const jobId = cropWorkerNextJobId++;
+    cropWorkerPending.set(jobId, { resolve });
+    const worker = tintWorkerPool[tintWorkerRoundRobin % tintWorkerPool.length];
+    tintWorkerRoundRobin++;
+    worker.postMessage(
+      { jobId, type: "composite", cw, ch, rotation, layers, bitmaps },
+      bitmaps
+    );
+  });
+}
+
+// Boundary of a plate's actual ink, for the "load as selection" overlay
+// below - see buildEdgeBitmaps() in crop-worker.js. Takes an already-built
+// ImageBitmap (transferable, zero-copy) so the worker does the rotation draw
+// and the alpha-channel readback, not the main thread.
+function computeSelectionEdgeBitmaps(bitmap, rotation, threshold) {
+  return new Promise((resolve) => {
+    const jobId = cropWorkerNextJobId++;
+    cropWorkerPending.set(jobId, { resolve });
+    cropWorker.postMessage(
+      { jobId, type: "edge", bitmap, rotation, threshold },
+      [bitmap]
+    );
+  });
+}
+
+// Trapping check - see analyzeTrapping()/boxDilate() in crop-worker.js and
+// runTrapCheck() below for the full picture.
+function computeTrapAnalysis(w, h, ids, bitmaps, toleranceMm, refDpi, refDownsampleRatio) {
+  return new Promise((resolve) => {
+    const jobId = cropWorkerNextJobId++;
+    cropWorkerPending.set(jobId, { resolve });
+    cropWorker.postMessage(
+      { jobId, type: "trap-analyze", w, h, ids, bitmaps, toleranceMm, refDpi, refDownsampleRatio },
+      bitmaps
+    );
+  });
+}
+// All of one plate's own risk zones, combined - selecting a plate (the same
+// Ctrl/Cmd+click as the Photoshop-style selection) is how the user checks
+// whether THAT plate is trapped against its neighbors, so there's no
+// separate per-pair UI to drive this - see updateTrapHighlightForSelection().
+function computeTrapPlateHighlight(id) {
+  return new Promise((resolve) => {
+    const jobId = cropWorkerNextJobId++;
+    cropWorkerPending.set(jobId, { resolve });
+    cropWorker.postMessage({ jobId, type: "trap-plate", id });
+  });
+}
+
+// Photoshop-style "load channel as selection": Ctrl/Cmd+clicking a plate's
+// swatch (see renderLayerList()) traces the boundary of that plate's actual
+// ink and shows it as an animated marching-ants outline on top of the
+// canvas - not just a bounding box, the real contour of where that
+// color/separation prints, exactly like Cmd+clicking a channel thumbnail in
+// Photoshop's Channels panel.
+//
+// Reuses whatever canvas/bitmap the real composite is already built from
+// (plate.workLayerCanvas in whole-file mode, the same getPlateCropCanvas()
+// call rebuildCropContent() uses in deep-zoom crop mode) so the outline is
+// automatically pixel-for-pixel aligned with what's on screen - no separate
+// coordinate math to get wrong. Rotation and the alpha-channel readback
+// happen inside the worker (see buildEdgeBitmaps() in crop-worker.js), not
+// here, so this never does a synchronous getImageData() on a huge canvas on
+// the main thread. selectionUpdateToken guards against two overlapping calls
+// (e.g. the user flips plates again before the worker round-trip for the
+// first one lands) the same way viewRebuildGeneration guards the main
+// content rebuilds.
+let selectionUpdateToken = 0;
+let selectionAnimTimer = null;
+async function updateSelectionOverlay() {
+  const overlay = $("selectionOverlayCanvas");
+  const myToken = ++selectionUpdateToken;
+  clearInterval(selectionAnimTimer);
+  selectionAnimTimer = null;
+
+  const plate = state.selectionPlateId ? plateById(state.selectionPlateId) : null;
+  if (!plate) { overlay.style.display = "none"; return; }
+
+  let src;
+  if (state.cropMode) {
+    const { x0, y0, x1, y1 } = state.cropBounds;
+    src = await getPlateCropCanvas(plate, x0, y0, x1 - x0, y1 - y0);
+  } else {
+    src = plate.workLayerCanvas;
+  }
+  if (myToken !== selectionUpdateToken) return; // superseded mid-flight
+
+  const bitmap = await createImageBitmap(src);
+  if (myToken !== selectionUpdateToken) { bitmap.close(); return; }
+
+  const { bitmapA, bitmapB } = await computeSelectionEdgeBitmaps(bitmap, state.rotation, 10);
+  if (myToken !== selectionUpdateToken) return; // superseded while awaiting the worker
+
+  const w = bitmapA.width, h = bitmapA.height;
+  overlay.width = w; overlay.height = h;
+  const octx = overlay.getContext("2d");
+  let showingA = true;
+  octx.drawImage(bitmapA, 0, 0);
+  overlay.style.display = "block";
+  selectionAnimTimer = setInterval(() => {
+    showingA = !showingA;
+    octx.clearRect(0, 0, w, h);
+    octx.drawImage(showingA ? bitmapA : bitmapB, 0, 0);
+  }, 200);
+}
+
+/* ---- Trapping check ----
+   Finds plate pairs whose ink comes close to touching without ever actually
+   overlapping - a corridor of bare substrate that real press misregistration
+   can turn into a visible gap or color fringe at the seam. See
+   analyzeTrapping()/boxDilate() in crop-worker.js for the actual algorithm;
+   this is the main-thread side: building per-plate bitmaps to hand the
+   worker, and showing back whatever it finds. */
+const TRAP_TOLERANCE_MM = 0.25; // default trap/registration tolerance - the one number to tune if a job needs a tighter or looser check
+const TRAP_ANALYSIS_MAX_PIXELS = 16_000_000; // keeps a huge job's check bounded in time/memory, at a modest precision cost
+const TRAP_MAX_PLATES = 30; // the pairwise bitmask math below needs plate count to fit well under 32 bits
+
+// The analysis itself runs once, in whole-file (unrotated) pixel space -
+// recoloring, reordering, toggling visibility, rotating or zooming never
+// change which pixels have ink, so a result stays valid for the lifetime of
+// the loaded job and never needs recomputing on its own. Only the ON-SCREEN
+// overlay needs rotation/crop-mode awareness: mainCanvas bakes rotation into
+// its own pixel content in whole-file mode (see rebuildWholeFileContent())
+// and holds something else entirely in deep-zoom crop mode, but this
+// overlay is always built unrotated - so it's only drawn when the view is
+// back in plain whole-file orientation, via refreshTrapOverlayVisibility()
+// (hooked into applyTransform(), which runs on every pan/zoom/rotate/mode
+// change already).
+let trapOverviewBitmap = null;
+let trapPlateBitmap = null; // the selected plate's own combined risk zones, or null for the overview
+let trapCommonW = 0, trapCommonH = 0; // whole-file composite size these bitmaps represent, for upscaling + overlay sizing
+let trapAnalysisW = 0, trapAnalysisH = 0; // the (possibly downsampled) resolution the worker actually analyzed at - needed to scale an example pixel location back up to trapCommonW/H space
+let trapRunToken = 0;
+let trapPlateHighlightToken = 0;
+let trapHasRun = false;
+let trapPlateNeighbors = []; // per-neighbor example locations for the currently-selected plate - see "trap-plate" in crop-worker.js
+let trapLocationIndex = 0; // which flagged location "Show me where" shows next
+
+function resetTrapCheck() {
+  trapRunToken++; // invalidate any run still in flight
+  trapPlateHighlightToken++;
+  if (trapOverviewBitmap) trapOverviewBitmap.close();
+  if (trapPlateBitmap) trapPlateBitmap.close();
+  trapOverviewBitmap = null;
+  trapPlateBitmap = null;
+  trapCommonW = 0; trapCommonH = 0;
+  trapAnalysisW = 0; trapAnalysisH = 0;
+  trapHasRun = false;
+  trapPlateNeighbors = [];
+  trapLocationIndex = 0;
+  state.trapResults = [];
+  $("trapStatus").textContent = "Not run yet.";
+  refreshTrapOverlayVisibility();
+  refreshTrapLocateButton();
+}
+
+// The list of jumpable flagged locations for whatever's currently showing -
+// every pair for the overview, or just this plate's own neighbors once one
+// is selected - each entry already carries an exampleX/exampleY in the
+// worker's analysis-pixel space (see analyzeTrapping()/the "trap-plate"
+// handler in crop-worker.js).
+function currentTrapLocations() {
+  return state.selectionPlateId ? trapPlateNeighbors : state.trapResults;
+}
+
+// Shows/hides and labels the "Show me where" button - an explicit, repeatable
+// way to actually see a flagged spot on demand (not just once, automatically,
+// right after running the check or selecting a plate), since a real job can
+// have many flagged locations scattered across a large, repeated layout.
+function refreshTrapLocateButton() {
+  const btn = $("btnTrapLocate");
+  if (!btn) return;
+  const locations = currentTrapLocations();
+  if (!trapHasRun || locations.length === 0) {
+    btn.style.display = "none";
+    return;
+  }
+  btn.style.display = "block";
+  if (trapLocationIndex >= locations.length) trapLocationIndex = 0;
+  btn.textContent = locations.length === 1
+    ? "Show me where"
+    : `Show me where (${trapLocationIndex + 1}/${locations.length})`;
+}
+
+$("btnTrapLocate").addEventListener("click", async () => {
+  const locations = currentTrapLocations();
+  if (locations.length === 0 || !trapAnalysisW) return;
+  const loc = locations[trapLocationIndex % locations.length];
+  trapLocationIndex = (trapLocationIndex + 1) % locations.length; // next click shows the next one
+  refreshTrapLocateButton();
+  // On a heavy/capped file the rebuild this triggers isn't instant - disabling
+  // the button for its duration gives a clear "this registered, hang on"
+  // instead of looking unresponsive (which otherwise invites a second/third
+  // click while the first is still in flight; navigateToTrapLocation() also
+  // guards against that directly in case something else triggers it meanwhile).
+  const btn = $("btnTrapLocate");
+  btn.disabled = true;
+  try {
+    await navigateToTrapLocation(
+      loc.exampleX * (trapCommonW / trapAnalysisW),
+      loc.exampleY * (trapCommonH / trapAnalysisH)
+    );
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// "How do I find where the trapping is missing" - jumps the view straight to
+// a concrete flagged spot instead of leaving the operator to hunt across a
+// potentially huge, repeated multi-up layout for a highlight that may well
+// be off the current screen entirely. (commonX, commonY) is a point in
+// trapCommonW/H pixel space, which - per the comment above - is exactly
+// mainCanvas's own local pixel space in whole-file mode, so this is the same
+// pan/scale math applyTransform()'s fit-to-window branch and the "Fit"
+// button (see $("zoomFit")) already use.
+const TRAP_NAV_REAL_ZOOM = 1.5; // a close, deliberately-zoomed-in look at the flagged spot (150% of true file pixels)
+let trapNavToken = 0;
+async function navigateToTrapLocation(commonX, commonY) {
+  const myToken = ++trapNavToken;
+  if (state.cropMode) await switchViewMode(rebuildWholeFileContent);
+  if (myToken !== trapNavToken) return; // a newer navigation started while this one was switching view modes
+  const stageRect = stage.getBoundingClientRect();
+  state.scale = clamp(TRAP_NAV_REAL_ZOOM * state.cropScale, 0.02, 400);
+  state.panX = stageRect.width / 2 - commonX * state.scale;
+  state.panY = stageRect.height / 2 - commonY * state.scale;
+  applyTransform();
+  scheduleCropEvaluation();
+}
+
+function drawTrapBitmap(bitmap) {
+  const overlay = $("trapOverlayCanvas");
+  if (!bitmap || state.rotation !== 0) { overlay.style.display = "none"; return; }
+  // In crop mode mainCanvas only shows a native-resolution sub-region of the
+  // file (state.cropBounds, in true file pixels), not the whole-file space
+  // the bitmap was analyzed in - so instead of hiding the overlay entirely
+  // here (which is what made "Show me where" navigate you to a flagged spot
+  // and then show nothing explaining why, since navigating zooms in close
+  // enough that a heavy/capped job almost always re-enters crop mode right
+  // after), crop the bitmap to whatever part of it falls inside the current
+  // crop window and stretch just that piece to fill the overlay - same idea
+  // as the whole-file upscale below, with an extra crop step first.
+  const ref = state.plates[0];
+  if (state.cropMode) {
+    if (!ref || !trapAnalysisW || !trapAnalysisH || !state.cropBounds) { overlay.style.display = "none"; return; }
+    const fx = trapAnalysisW / ref.width, fy = trapAnalysisH / ref.height;
+    const { x0, y0, x1, y1 } = state.cropBounds;
+    const sx0 = clamp(x0 * fx, 0, bitmap.width), sy0 = clamp(y0 * fy, 0, bitmap.height);
+    const sx1 = clamp(x1 * fx, 0, bitmap.width), sy1 = clamp(y1 * fy, 0, bitmap.height);
+    const sw = sx1 - sx0, sh = sy1 - sy0;
+    if (sw <= 0 || sh <= 0) { overlay.style.display = "none"; return; } // nothing flagged inside the current crop window
+    overlay.width = x1 - x0; overlay.height = y1 - y0;
+    overlay.getContext("2d").drawImage(bitmap, sx0, sy0, sw, sh, 0, 0, overlay.width, overlay.height);
+    overlay.style.display = "block";
+    return;
+  }
+  overlay.width = trapCommonW; overlay.height = trapCommonH;
+  overlay.getContext("2d").drawImage(bitmap, 0, 0, trapCommonW, trapCommonH); // upscales if the analysis ran downsampled
+  overlay.style.display = "block";
+}
+function refreshTrapOverlayVisibility() {
+  drawTrapBitmap(state.selectionPlateId ? trapPlateBitmap : trapOverviewBitmap);
+}
+
+// Any option it finds should just show up directly - no pair-by-pair list to
+// click through. Running the check immediately reveals every risk zone found
+// (the combined overview); selecting a single plate (the same Ctrl/Cmd+click
+// used for the Photoshop-style selection - see renderLayerList()) narrows
+// that down to just the zones involving that one plate, answering "is this
+// plate trapped or not" directly from the same gesture.
+async function runTrapCheck() {
+  const myToken = ++trapRunToken;
+  const statusEl = $("trapStatus"), btn = $("btnCheckTrapping");
+  if (trapOverviewBitmap) trapOverviewBitmap.close();
+  if (trapPlateBitmap) trapPlateBitmap.close();
+  trapOverviewBitmap = null; trapPlateBitmap = null;
+  state.trapResults = [];
+  trapPlateNeighbors = [];
+  trapLocationIndex = 0;
+  trapHasRun = false;
+  refreshTrapOverlayVisibility();
+  refreshTrapLocateButton();
+
+  let eligible = state.plates.filter(p => !p.isComposite && p.colorKind !== "varnish");
+  if (eligible.length < 2) {
+    statusEl.textContent = "Needs at least two color plates to check.";
+    return;
+  }
+  if (eligible.length > TRAP_MAX_PLATES) eligible = eligible.slice(0, TRAP_MAX_PLATES);
+
+  statusEl.textContent = "Checking…";
+  btn.disabled = true;
+  try {
+    const commonW = Math.max(...eligible.map(p => p.workLayerCanvas.width));
+    const commonH = Math.max(...eligible.map(p => p.workLayerCanvas.height));
+    const analysisScale = Math.min(1, Math.sqrt(TRAP_ANALYSIS_MAX_PIXELS / (commonW * commonH)));
+    const w = Math.max(1, Math.round(commonW * analysisScale));
+    const h = Math.max(1, Math.round(commonH * analysisScale));
+
+    const bitmaps = [];
+    for (const plate of eligible) {
+      const c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      const dw = Math.round(plate.workLayerCanvas.width * analysisScale);
+      const dh = Math.round(plate.workLayerCanvas.height * analysisScale);
+      c.getContext("2d").drawImage(plate.workLayerCanvas, 0, 0, dw, dh);
+      bitmaps.push(await createImageBitmap(c));
+    }
+    if (myToken !== trapRunToken) { bitmaps.forEach(b => b.close()); return; }
+
+    const ref = eligible[0];
+    const refDownsampleRatio = (ref.workLayerCanvas.width / ref.width) * analysisScale;
+    const refDpi = ref.dpi || 300;
+
+    const { pairs, overviewBitmap, worstExample } = await computeTrapAnalysis(
+      w, h, eligible.map(p => p.id), bitmaps, TRAP_TOLERANCE_MM, refDpi, refDownsampleRatio
+    );
+    if (myToken !== trapRunToken) { overviewBitmap.close(); return; }
+
+    trapCommonW = commonW; trapCommonH = commonH;
+    trapAnalysisW = w; trapAnalysisH = h;
+    trapOverviewBitmap = overviewBitmap;
+    state.trapResults = pairs;
+    trapHasRun = true;
+    if (state.selectionPlateId) await updateTrapHighlightForSelection();
+    else refreshTrapOverlayVisibility();
+    statusEl.textContent = describeTrapStatus();
+    refreshTrapLocateButton();
+    // Jump straight to a real example of the worst flagged risk, rather than
+    // leaving the operator to hunt for a highlight that may be nowhere near
+    // the current view - directly answers "where is the missing trapping".
+    // "Show me where" (above) lets them step through every other one too.
+    if (!state.selectionPlateId && worstExample && worstExample.x >= 0) {
+      await navigateToTrapLocation(worstExample.x * (commonW / w), worstExample.y * (commonH / h));
+    }
+  } finally {
+    if (myToken === trapRunToken) btn.disabled = false;
+  }
+}
+
+// Status line reflects whichever view is currently showing: the overall
+// count with nothing selected, or just-this-plate's standing once a plate
+// is selected - same information the overlay itself is showing, in words.
+function describeTrapStatus() {
+  if (!trapHasRun) return "Not run yet.";
+  if (state.selectionPlateId) {
+    const plate = plateById(state.selectionPlateId);
+    const name = plate ? plate.name : "This plate";
+    const n = state.trapResults.filter(p => p.idA === state.selectionPlateId || p.idB === state.selectionPlateId).length;
+    return n
+      ? `${name}: trapping risk with ${n} other plate${n === 1 ? "" : "s"}.`
+      : `${name}: no trapping risk found.`;
+  }
+  return state.trapResults.length
+    ? `${state.trapResults.length} plate pair${state.trapResults.length === 1 ? "" : "s"} with a trapping risk.`
+    : "No trapping risk found.";
+}
+
+// Called whenever state.selectionPlateId changes (see renderLayerList()) so
+// the same Ctrl/Cmd+click that loads a plate's selection also answers
+// whether that plate is properly trapped against its neighbors.
+async function updateTrapHighlightForSelection() {
+  if (!trapHasRun) return;
+  if (!state.selectionPlateId) {
+    trapPlateNeighbors = [];
+    trapLocationIndex = 0;
+    if ($("trapStatus")) $("trapStatus").textContent = describeTrapStatus();
+    refreshTrapOverlayVisibility();
+    refreshTrapLocateButton();
+    return;
+  }
+  const myToken = ++trapPlateHighlightToken;
+  const id = state.selectionPlateId;
+  const result = await computeTrapPlateHighlight(id);
+  if (myToken !== trapPlateHighlightToken) { if (result.bitmap) result.bitmap.close(); return; }
+  if (trapPlateBitmap) trapPlateBitmap.close();
+  trapPlateBitmap = result.bitmap; // null if the worker's cache no longer matches this job - falls back to hidden
+  trapPlateNeighbors = result.neighbors || [];
+  trapLocationIndex = 0;
+  refreshTrapOverlayVisibility();
+  if ($("trapStatus")) $("trapStatus").textContent = describeTrapStatus();
+  refreshTrapLocateButton();
+  // Same "jump to a concrete example" treatment as the overview (see
+  // runTrapCheck()) - selecting a plate that does have risk should show
+  // where, not just confirm that it has some. "Show me where" (above) steps
+  // through the rest of this plate's own flagged neighbors too.
+  if (result.exampleX >= 0 && trapAnalysisW) {
+    await navigateToTrapLocation(
+      result.exampleX * (trapCommonW / trapAnalysisW),
+      result.exampleY * (trapCommonH / trapAnalysisH)
+    );
+  }
+}
+
+$("btnCheckTrapping").addEventListener("click", runTrapCheck);
+
+// Always returns an ImageBitmap (a transferable, so a caller compositing
+// several of these - see rebuildCropContent()/buildViewportComposite() -
+// can hand them straight to a worker with no further copying). The
+// non-capped and composite branches are synchronous-fast (one GPU crop, or a
+// handful of bulk TypedArray row copies) - createImageBitmap() on them still
+// returns a Promise, same as the worker branch below, so every caller must
+// await this regardless of which branch it takes; there's no cheap
+// fast-path shortcut to skip that.
 async function getPlateCropCanvas(plate, x0, y0, cw, ch) {
   if (!plate.safetyCapped) {
-    const out = document.createElement("canvas");
-    out.width = cw; out.height = ch;
-    out.getContext("2d").drawImage(plate.layerCanvas, x0, y0, cw, ch, 0, 0, cw, ch);
-    return out;
+    return createImageBitmap(plate.layerCanvas, x0, y0, cw, ch);
   }
   const srcW = plate.width, srcH = plate.height;
   // the part of [x0,x0+cw) that actually falls inside the source plate
   const vx0 = Math.max(0, -x0), vx1 = Math.min(cw, srcW - x0);
-  const out = document.createElement("canvas");
-  out.width = cw; out.height = ch;
-  if (vx1 <= vx0) return out; // crop is entirely off the plate - leave transparent
+  if (vx1 <= vx0) {
+    const blank = document.createElement("canvas");
+    blank.width = cw; blank.height = ch;
+    return createImageBitmap(blank); // crop is entirely off the plate - leave transparent
+  }
   const vy0 = Math.max(0, -y0), vy1 = Math.min(ch, srcH - y0);
 
   if (plate.isComposite) {
-    const octx = out.getContext("2d");
-    const imgData = octx.createImageData(cw, ch);
+    const imgData = new ImageData(cw, ch);
     const out32 = new Uint32Array(imgData.data.buffer);
     const src = plate.fullRgba, src32 = new Uint32Array(src.buffer, src.byteOffset, src.length / 4);
     for (let y = vy0; y < vy1; y++) {
       const srcRow = (y0 + y) * srcW + x0, dRow = y * cw;
       out32.set(src32.subarray(srcRow + vx0, srcRow + vx1), dRow + vx0);
     }
-    octx.putImageData(imgData, 0, 0);
-    return out;
+    return createImageBitmap(imgData);
   }
   let [r, g, b] = cmykToRgb(plate.color.c, plate.color.m, plate.color.y, plate.color.k);
   if (plate.colorKind === "white" && r > 245 && g > 245 && b > 245) [r, g, b] = [130, 190, 255];
@@ -1117,18 +1804,40 @@ function currentViewportFileBounds() {
 
 function evaluateCropMode() {
   // Never run the (potentially expensive, synchronous) crop rebuild while a
-  // drag is actively in progress: switchViewMode() below recenters the view
-  // on the viewport's position at the START of this call, but a real drag
-  // keeps moving the mouse while that rebuild is running, so by the time it
-  // finishes and applies that recentering, the already-queued mousemove
-  // events for the mouse's further travel get applied on top of it - this
-  // is what looked like the view freezing for the rebuild's duration and
-  // then jumping once it caught up, rather than it happening at the start.
-  // scheduleCropEvaluation() is called again on mouseup so the crop bounds
-  // still get evaluated once the drag actually ends. Scrollbar dragging
-  // (below) is a separate drag mechanism with the same risk, so it's
-  // included here too.
-  if (panning || scrollbarHDragging || scrollbarVDragging) return;
+  // raw canvas drag is actively in progress: switchViewMode() below
+  // recenters the view on the viewport's position at the START of this
+  // call, but a real drag keeps moving the mouse while that rebuild is
+  // running, so by the time it finishes and applies that recentering, the
+  // already-queued mousemove events for the mouse's further travel get
+  // applied on top of it - this is what looked like the view freezing for
+  // the rebuild's duration and then jumping once it caught up, rather than
+  // it happening at the start. scheduleCropEvaluation() is called again on
+  // mouseup so the crop bounds still get evaluated once the drag actually
+  // ends.
+  //
+  // Scrollbar dragging is deliberately NOT included in this guard (it used
+  // to be) - a raw canvas drag moves the view by real, bounded screen-mouse
+  // distance each tick, but a scrollbar thumb maps the WHOLE document onto a
+  // short track, so on a huge ("heavy") file even a brisk, ordinary drag can
+  // jump many thousands of file pixels in a single mousemove tick - far
+  // beyond the loaded crop region's margin almost immediately. With this
+  // guard blocking every rebuild until mouseup, mainCanvas just sat wherever
+  // it was (empty past its own edge, for most of the drag) while the
+  // scrollbar thumb kept moving - exactly the reported "sliding the bar, the
+  // image is not stopping there, it lost its place" on heavy files. Letting
+  // evaluateCropMode() run during a scrollbar drag is safe now: overlapping
+  // rebuilds are already resolved by viewRebuildGeneration (an older,
+  // superseded rebuild just no-ops instead of clobbering a newer one - see
+  // rebuildCropContent()), and switchViewMode() already preserves whatever
+  // further panning happened while its own rebuild was in flight (see its
+  // own comment) - so each catch-up rebuild keeps the content tracking the
+  // thumb instead of leaving it stale until release.
+  //
+  // wheelPanning is the same guard for a trackpad/wheel pan (see
+  // markWheelPanActive()) - that gesture never touches the `panning` flag
+  // above (which is click-and-drag only), so without this a rebuild could
+  // still kick off mid-swipe and freeze the view/cursor until it finished.
+  if (panning || wheelPanning) return;
   if (!state.hasCappedPlates || !state.plates.length) return;
   const vb = currentViewportFileBounds();
   const viewW = vb.x1 - vb.x0, viewH = vb.y1 - vb.y0;
@@ -1140,13 +1849,24 @@ function evaluateCropMode() {
     return;
   }
   if (state.cropMode) {
-    const inside = vb.x0 >= state.cropBounds.x0 && vb.x1 <= state.cropBounds.x1 &&
-      vb.y0 >= state.cropBounds.y0 && vb.y1 <= state.cropBounds.y1;
-    if (inside) return; // current crop already safely covers the view
+    // Require a real buffer on every side, not just technically-still-inside -
+    // waiting until the viewport has fully exited the loaded region means the
+    // very next rebuild starts only once there's nothing left to show, so the
+    // user sees the gap while it computes. Requiring at least half a
+    // viewport's worth of margin left on each side means a rebuild kicks off
+    // (see below) WHILE the current region can still cover the screen,
+    // giving it a head start to finish before the old margin actually runs
+    // out under ordinary panning speed - the periodic scrollbar catch-up
+    // timer and this same check firing again shortly after still cover a
+    // faster pan that outruns even this head start.
+    const bufX = Math.max(1, viewW) * 0.5, bufY = Math.max(1, viewH) * 0.5;
+    const safelyInside = vb.x0 - state.cropBounds.x0 >= bufX && state.cropBounds.x1 - vb.x1 >= bufX &&
+      vb.y0 - state.cropBounds.y0 >= bufY && state.cropBounds.y1 - vb.y1 >= bufY;
+    if (safelyInside) return;
   }
   const ref = state.plates[0];
   const cx = (vb.x0 + vb.x1) / 2, cy = (vb.y0 + vb.y1) / 2;
-  const MARGIN = 2; // build bigger than the viewport so minor panning doesn't immediately re-trigger
+  const MARGIN = 3; // build bigger than the viewport so minor panning doesn't immediately re-trigger
   const halfW = Math.min(Math.max(viewW, 20) * MARGIN / 2, CANVAS_SAFE_DIM / 2);
   const halfH = Math.min(Math.max(viewH, 20) * MARGIN / 2, CANVAS_SAFE_DIM / 2);
   const x0 = Math.max(0, Math.round(cx - halfW)), x1 = Math.min(ref.width, Math.round(cx + halfW));
@@ -1169,17 +1889,71 @@ function evaluateCropMode() {
 async function switchViewMode(rebuildFn) {
   const oldScale = state.scale, oldCropScale = state.cropScale;
   const stageRect = stage.getBoundingClientRect();
+  const panXAtStart = state.panX, panYAtStart = state.panY;
+  // Capture the exact file-space point currently shown at the stage's
+  // center, using screenToFilePixels() (already correct under the OLD
+  // pan/scale/rotation/mirror/cropOrigin/cropScale, since nothing below has
+  // touched them yet) - this is the anchor the recenter below will restore,
+  // rather than assuming the new canvas's own geometric center is that same
+  // point (see the comment at the recenter for why that assumption broke).
+  const anchor = screenToFilePixels(stageRect.left + stageRect.width / 2, stageRect.top + stageRect.height / 2);
+  // rebuildFn (rebuildCropContent/rebuildWholeFileContent) bumps
+  // viewRebuildGeneration as its own first, synchronous statement, before
+  // this call ever awaits anything - so the value it holds right after is
+  // this call's own generation number, with no other switchViewMode call
+  // able to have started in between.
+  const myGeneration = viewRebuildGeneration + 1;
   const applied = await rebuildFn();
   if (applied === false) return;
+  // A second evaluateCropMode() debounce can fire (continued wheel/scrollbar
+  // panning keeps resetting it, and a slow rebuild gives it time to land)
+  // while this call's rebuildFn() above is still awaiting - starting a
+  // second, overlapping switchViewMode() for a newer region. Both calls'
+  // rebuildFn()s are protected from clobbering CONTENT by this same
+  // generation counter (see rebuildCropContent()), but without this check
+  // the pan/scale recenter below is not: whichever call happened to finish
+  // LAST got to overwrite state.panX/panY/scale, even if it was the OLDER
+  // (now-superseded) one - producing a large, incoherent jump away from
+  // wherever the newer call had already correctly placed the view. Only the
+  // most-recently-STARTED call (viewRebuildGeneration still equal to the
+  // generation it assigned itself) is allowed to perform this write; an
+  // older one just quietly leaves whatever the newer call already applied.
+  if (viewRebuildGeneration !== myGeneration) return;
   const canvas = $("mainCanvas");
+  // A scrollbar or canvas drag can start WHILE the await above is pending -
+  // its handlers write state.panX/panY directly, live, with no lock on them -
+  // and if this recenter below just overwrote those with a fresh center-of-
+  // viewport value, it would silently wipe out that drag the instant this
+  // call resolves, even though the drag itself was already correct. That's
+  // exactly what looked like the view "losing its place" mid-drag. So any
+  // net pan change since this call started is preserved on top of the
+  // recenter instead of being discarded - a no-op when nothing panned during
+  // the await, same as before.
+  const liveDeltaX = state.panX - panXAtStart, liveDeltaY = state.panY - panYAtStart;
   // keep scale/cropScale (the real on-screen pixel zoom) constant across the
   // switch - this ratio was previously inverted, which made the view jump to
   // a wildly different zoom level (and therefore a different-looking patch
   // of the file) every time panning crossed into/out of/between crop regions
   state.scale = clamp(oldScale * (state.cropScale / oldCropScale), 0.02, 400);
-  state.panX = stageRect.width / 2 - (canvas.width / 2) * state.scale;
-  state.panY = stageRect.height / 2 - (canvas.height / 2) * state.scale;
+  // Re-solve pan so `anchor` (the file point at stage-center before this
+  // call started) lands back at stage-center under the NEW canvas/
+  // cropOrigin/cropScale/rotation - instead of assuming the new canvas's
+  // own geometric center is that point. That assumption only holds when
+  // evaluateCropMode()'s intended crop region (centered on the viewport)
+  // wasn't clamped against a file edge; near an edge the clamped crop's
+  // true center is a different file point than the viewport's actual
+  // center, so the old formula centered the view on the wrong spot - a
+  // visible snap to a different position, repeating every time a rebuild
+  // happened near an edge rather than just once.
+  const ux = (anchor.x - state.cropOrigin.x) / state.cropScale;
+  const uy = (anchor.y - state.cropOrigin.y) / state.cropScale;
+  const { x: clx, y: cly } = rotateLocal(ux, uy, canvas.width, canvas.height, state.rotation);
+  const extraX = state.mirrored ? canvas.width * state.scale : 0;
+  const targetSx = stageRect.width / 2, targetSy = stageRect.height / 2;
+  state.panX = (state.mirrored ? targetSx - extraX + clx * state.scale : targetSx - clx * state.scale) + liveDeltaX;
+  state.panY = targetSy - cly * state.scale + liveDeltaY;
   applyTransform();
+  if (state.selectionPlateId) updateSelectionOverlay();
 }
 
 /* Rebuilds the composite at each plate's native resolution — used only for
@@ -1207,7 +1981,7 @@ function buildFullResComposite() {
 // it instead of having to guess a reproduction after the fact.
 let lastViewportCompositeDebug = null;
 
-function buildViewportComposite() {
+async function buildViewportComposite() {
   const ref = state.plates[0];
   if (!ref) return buildFullResComposite();
   const vb = currentViewportFileBounds();
@@ -1234,20 +2008,15 @@ function buildViewportComposite() {
   };
   if (wholeJobVisible) return buildFullResComposite();
   const cw = x1 - x0, ch = y1 - y0;
-  const tmp = document.createElement("canvas");
-  tmp.width = cw; tmp.height = ch;
-  const ctx = tmp.getContext("2d");
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, cw, ch);
-  state.order.forEach(id => {
-    const plate = plateById(id);
-    if (!plate.visible) return;
-    ctx.globalCompositeOperation = plate.isComposite ? "source-over" : "multiply";
-    ctx.drawImage(getPlateCropCanvas(plate, x0, y0, cw, ch), 0, 0);
-  });
-  ctx.globalCompositeOperation = "source-over";
-  const rotated = rotateCanvas(tmp, state.rotation);
-  return state.mirrored ? mirrorCanvas(rotated) : rotated;
+  const visiblePlates = state.order.map(plateById).filter(p => p.visible);
+  const bitmaps = await Promise.all(visiblePlates.map(p => getPlateCropCanvas(p, x0, y0, cw, ch)));
+  const layers = visiblePlates.map(p => ({ isComposite: !!p.isComposite }));
+  const composited = await compositeCropOnWorker(cw, ch, layers, bitmaps, state.rotation);
+  const out = document.createElement("canvas");
+  out.width = composited.width; out.height = composited.height;
+  out.getContext("2d").drawImage(composited, 0, 0);
+  composited.close();
+  return state.mirrored ? mirrorCanvas(out) : out;
 }
 
 function mirrorCanvas(src) {
@@ -1273,8 +2042,22 @@ function applyTransform() {
   }
   const sx = state.mirrored ? -state.scale : state.scale;
   const extraX = state.mirrored ? canvas.width * state.scale : 0;
-  canvas.style.transform = `translate(${state.panX + extraX}px, ${state.panY}px) scale(${sx}, ${state.scale})`;
+  const transform = `translate(${state.panX + extraX}px, ${state.panY}px) scale(${sx}, ${state.scale})`;
+  canvas.style.transform = transform;
   canvas.style.transformOrigin = "0 0";
+  // the selection overlay (see updateSelectionOverlay()) is pixel-for-pixel
+  // aligned with mainCanvas's own content, so it only ever needs this same
+  // CSS transform copied over - never its own pan/zoom/mirror math
+  const overlay = $("selectionOverlayCanvas");
+  overlay.style.transform = transform;
+  overlay.style.transformOrigin = "0 0";
+  // same deal for the trapping-check overlay, which is only ever shown (see
+  // refreshTrapOverlayVisibility()) when it's known to share mainCanvas's
+  // current size - whole-file mode, unrotated
+  const trapOverlay = $("trapOverlayCanvas");
+  trapOverlay.style.transform = transform;
+  trapOverlay.style.transformOrigin = "0 0";
+  refreshTrapOverlayVisibility();
   $("zoomLabel").textContent = Math.round(state.scale * 100) + "%";
   // past real-pixel size, show crisp hard edges instead of smoothed/blurred
   // interpolation - "100%" here means exactly 1 screen px per real file px
@@ -1312,7 +2095,34 @@ $("btnMirror").addEventListener("click", () => {
 const MAX_SCALE = 400;
 $("zoomIn").addEventListener("click", () => { state.scale = clamp((state.scale || 1) * 1.25, 0.02, MAX_SCALE); applyTransform(); scheduleCropEvaluation(); });
 $("zoomOut").addEventListener("click", () => { state.scale = clamp((state.scale || 1) / 1.25, 0.02, MAX_SCALE); applyTransform(); scheduleCropEvaluation(); });
-$("zoomFit").addEventListener("click", () => { state.scale = null; applyTransform(); scheduleCropEvaluation(); });
+$("zoomFit").addEventListener("click", async () => {
+  // "Fit" must show the WHOLE document - but if currently in crop mode,
+  // mainCanvas is just a small region, not the whole file, so computing the
+  // fit scale against ITS size (applyTransform()'s state.scale==null branch
+  // just uses canvas.width/height directly) produced a wrong, too-zoomed-in
+  // scale. That wrong scale then fed evaluateCropMode() into deciding to
+  // stay in (or re-enter) crop mode again, so repeated clicks cycled
+  // through a series of still-wrong partial zooms instead of landing on
+  // the real fit in one click. Leaving crop mode first, then computing fit
+  // against the real whole-file canvas, fixes that in one shot.
+  //
+  // Fencing off any crop rebuild already in flight (e.g. one the debounced
+  // evaluateCropMode() kicked off just before this click, now slower to
+  // resolve now that it fetches/composites per-tile instead of in one shot)
+  // has to happen UNCONDITIONALLY, before the state.cropMode check below -
+  // that rebuild hasn't necessarily resolved yet, so state.cropMode can
+  // still read false here even though it's about to flip true. In that case
+  // the branch below is skipped entirely (nothing to leave, as far as this
+  // click can tell) and NOTHING bumps viewRebuildGeneration, so the stale
+  // rebuild's own staleness check never trips - it finishes after this
+  // click, sets state.cropMode/cropBounds/scale from its own old pending
+  // region, and silently clobbers the fit that just ran.
+  viewRebuildGeneration++;
+  if (state.cropMode) await switchViewMode(rebuildWholeFileContent);
+  state.scale = null;
+  applyTransform();
+  scheduleCropEvaluation();
+});
 
 const stage = $("canvasStage");
 
@@ -1327,6 +2137,61 @@ function screenToCanvasLocal(sx, sy) {
   return { clx, cly };
 }
 
+// Classify each wheel event as "pan", "zoom", or "ignore". Trusting
+// e.ctrlKey on every single event isn't reliable: a Mac trackpad's own
+// pinch-gesture recognizer can misreport ctrlKey=true on a single isolated
+// tick in the middle of an otherwise plain two-finger pan/scroll (natural
+// finger-spread drift), which made a plain downward drag intermittently
+// jump into a zoom - the view "not dragging properly" when scrolling down.
+// A real pinch (or a literal held-Ctrl + wheel) always shows up as a *run*
+// of several consecutive ctrlKey=true events in quick succession, never
+// just one - so require WHEEL_ZOOM_CONFIRM_TICKS consecutive ctrlKey=true
+// events (within WHEEL_GESTURE_GAP_MS of each other) before actually
+// committing to zoom. A lone stray tick is swallowed as a no-op ("ignore")
+// instead of being guessed as either pan or zoom, since its deltaX/deltaY
+// aren't meaningful as a pan nudge either. A gap longer than
+// WHEEL_GESTURE_GAP_MS between events means a new physical gesture, so the
+// streak resets and re-confirms from scratch.
+const WHEEL_GESTURE_GAP_MS = 120;
+const WHEEL_ZOOM_CONFIRM_TICKS = 2;
+let wheelCtrlStreak = 0;
+let wheelLastTime = 0;
+function classifyWheelEvent(e) {
+  const now = performance.now();
+  if (now - wheelLastTime > WHEEL_GESTURE_GAP_MS) wheelCtrlStreak = 0;
+  wheelLastTime = now;
+  if (!e.ctrlKey) { wheelCtrlStreak = 0; return "pan"; }
+  wheelCtrlStreak++;
+  return wheelCtrlStreak >= WHEEL_ZOOM_CONFIRM_TICKS ? "zoom" : "ignore";
+}
+
+// evaluateCropMode()'s own "if (panning) return" guard only covers a raw
+// click-and-drag (the `panning` flag below, set between mousedown/mouseup) -
+// it says nothing about an ongoing trackpad/wheel pan, which never touches
+// that flag. scheduleCropEvaluation()'s 180ms debounce only protects against
+// re-triggering on every single wheel tick; during a long continuous
+// two-finger swipe, any natural lull longer than 180ms between delta ticks
+// (common mid-swipe, not just at the start/end) let a full deep-zoom crop
+// rebuild kick off *while the user was still actively scrolling* - freezing
+// the view (and the whole app's cursor, since the rebuild's main-thread
+// orchestration blocks the event loop) for a second or more before it
+// caught up, instead of only ever rebuilding once the pan actually stops.
+// markWheelPanActive() mirrors what mouseup already does for click-drag:
+// suppress rebuilds for as long as wheel ticks keep arriving, and only run
+// the catch-up evaluation once a real pause (WHEEL_PAN_IDLE_MS) shows the
+// gesture has actually ended.
+const WHEEL_PAN_IDLE_MS = 200;
+let wheelPanning = false;
+let wheelPanIdleTimer = null;
+function markWheelPanActive() {
+  wheelPanning = true;
+  clearTimeout(wheelPanIdleTimer);
+  wheelPanIdleTimer = setTimeout(() => {
+    wheelPanning = false;
+    scheduleCropEvaluation();
+  }, WHEEL_PAN_IDLE_MS);
+}
+
 stage.addEventListener("wheel", (e) => {
   // A trackpad's two-finger scroll fires real wheel events too, and on a
   // Mac that's the natural gesture to try for panning - but every wheel
@@ -1338,10 +2203,12 @@ stage.addEventListener("wheel", (e) => {
   // literal Ctrl+wheel - anything else just pans.
   if (panning) return;
   e.preventDefault();
-  if (!e.ctrlKey) {
+  const wheelKind = classifyWheelEvent(e);
+  if (wheelKind === "ignore") return;
+  if (wheelKind === "pan") {
     state.panX -= e.deltaX; state.panY -= e.deltaY;
     applyTransform();
-    scheduleCropEvaluation();
+    markWheelPanActive();
     return;
   }
   const stageRect = stage.getBoundingClientRect();
@@ -1523,6 +2390,21 @@ function unrotateLocal(clx, cly, canvasW, canvasH, rotation) {
     case 180: return { x: canvasW - clx, y: canvasH - cly };
     case 270: return { x: canvasH - cly, y: clx };
     default: return { x: clx, y: cly };
+  }
+}
+
+// Forward counterpart of unrotateLocal() above - maps a pre-rotation
+// (file-orientation) crop-local point to its position in the
+// rotation-baked canvas, i.e. exactly undoes unrotateLocal(). canvasW/
+// canvasH are the ALREADY-ROTATED canvas's own dimensions (post
+// rotateCanvas()), same as unrotateLocal() takes - used by switchViewMode()
+// to re-anchor the view on a known file point after a mode switch.
+function rotateLocal(ux, uy, canvasW, canvasH, rotation) {
+  switch (rotation) {
+    case 90: return { x: canvasW - uy, y: ux };
+    case 180: return { x: canvasW - ux, y: canvasH - uy };
+    case 270: return { x: uy, y: canvasH - ux };
+    default: return { x: ux, y: uy };
   }
 }
 
@@ -1749,15 +2631,34 @@ function scrollbarPanAlong(axisInfo, wantedDelta) {
   applyTransform();
   scheduleCropEvaluation();
 }
+// scheduleCropEvaluation()'s 180ms debounce only fires once movement actually
+// pauses - fine for a raw canvas drag (bounded, real-mouse-speed movement),
+// but a long, genuinely continuous scrollbar drag (no gap ever reaching
+// 180ms) could otherwise never catch up until mouseup, on a heavy file
+// leaving the content stale/empty for the whole drag (see evaluateCropMode()'s
+// comment on why scrollbar dragging doesn't block it anymore). This runs a
+// steady, independent catch-up alongside that debounce so a heavy file's
+// content keeps tracking the thumb even during one uninterrupted drag.
+let scrollbarCatchupTimer = null;
+function startScrollbarCatchup() {
+  stopScrollbarCatchup();
+  evaluateCropMode(); // a head start right away, before the first interval tick
+  scrollbarCatchupTimer = setInterval(evaluateCropMode, 120);
+}
+function stopScrollbarCatchup() {
+  if (scrollbarCatchupTimer) { clearInterval(scrollbarCatchupTimer); scrollbarCatchupTimer = null; }
+}
 $("scrollbarThumbH").addEventListener("mousedown", (e) => {
   e.preventDefault(); e.stopPropagation();
   scrollbarHDragging = true; scrollbarLastPos = e.clientX;
   $("scrollbarThumbH").classList.add("active");
+  startScrollbarCatchup();
 });
 $("scrollbarThumbV").addEventListener("mousedown", (e) => {
   e.preventDefault(); e.stopPropagation();
   scrollbarVDragging = true; scrollbarLastPos = e.clientY;
   $("scrollbarThumbV").classList.add("active");
+  startScrollbarCatchup();
 });
 $("scrollbarTrackH").addEventListener("mousedown", (e) => {
   if (e.target !== e.currentTarget || !state.plates.length) return; // the thumb's own handler covers itself
@@ -1802,6 +2703,7 @@ window.addEventListener("mousemove", (e) => {
 window.addEventListener("mouseup", () => {
   if (!scrollbarHDragging && !scrollbarVDragging) return;
   scrollbarHDragging = false; scrollbarVDragging = false;
+  stopScrollbarCatchup();
   $("scrollbarThumbH").classList.remove("active");
   $("scrollbarThumbV").classList.remove("active");
   scheduleCropEvaluation(); // catch up on anything skipped while dragging
@@ -1811,6 +2713,9 @@ $("rulerUnitBtn").addEventListener("click", () => {
   state.rulerUnit = state.rulerUnit === "mm" ? "in" : "mm";
   $("rulerUnitBtn").textContent = state.rulerUnit;
   drawRulerBars();
+  syncProofWidthField();
+  syncKnownRepeatWidthField();
+  updateProofDimensionLabels();
 });
 
 function rulerMouseDown(e) {
@@ -1855,7 +2760,7 @@ function requireOperatorName() {
 $("btnExportPng").addEventListener("click", async () => {
   if (!requireOperatorName()) return;
   const note = (await customPrompt("Any comment or question for prepress about this snapshot? (optional)")) || "";
-  buildViewportComposite().toBlob(async (blob) => {
+  (await buildViewportComposite()).toBlob(async (blob) => {
     const data = new Uint8Array(await blob.arrayBuffer());
     const savedPath = await window.desktop.saveReportFile({
       jobFolderPath: state.jobFolderPath,
@@ -1949,7 +2854,7 @@ $("btnSubmitApproval").addEventListener("click", async () => {
   const hubAddress = $("hubAddress").value.trim();
   if (!hubAddress) { showToast("Enter the approval hub's address first (e.g. 192.168.1.50:4848)"); $("hubAddress").focus(); return; }
   const notes = (await customPrompt("Anything prepress should know about this job? (optional)")) || "";
-  buildViewportComposite().toBlob(async (blob) => {
+  (await buildViewportComposite()).toBlob(async (blob) => {
     const imageData = new Uint8Array(await blob.arrayBuffer());
     const result = await window.desktop.submitForApproval({
       hubAddress, jobName: state.jobName, operatorName: state.operatorName, notes, imageData
@@ -2137,11 +3042,16 @@ function parseExifResolution(dv, tiffStart) {
 function openCompareWithBytes(bytes) {
   const jobDpi = state.plates[0] && state.plates[0].dpi;
   $("jobDpiHint").textContent = jobDpi ? `Job: ~${Math.round(jobDpi)} dpi` : "";
+  const sizeSettings = loadProofSizeSettings();
   const parsedDpi = parseJpegDpi(bytes);
-  // 300dpi is far and away the most common proof export resolution - a far
-  // better default starting guess than leaving the field blank (which would
-  // mean "assume same dpi as the job", rarely true) when nothing is embedded
-  $("proofDpi").value = parsedDpi ? Math.round(parsedDpi.x) : 300;
+  // Prefer, in order: this job's remembered last-used DPI (so re-opening a
+  // proof for the same job doesn't need re-entering it every time this
+  // session or the next), then the proof's own embedded resolution, then
+  // the common 300dpi default - all three are just a STARTING guess; "Known
+  // repeat width" below, once set for this job, always wins once the image
+  // has actually loaded (see applyKnownRepeatWidthIfSet()).
+  $("proofDpi").value = sizeSettings.lastDpi || (parsedDpi ? Math.round(parsedDpi.x) : 300);
+  syncKnownRepeatWidthField();
 
   const img = new Image();
   img.onload = () => {
@@ -2149,13 +3059,56 @@ function openCompareWithBytes(bytes) {
     state.compare.jpegOffsetX = 0;
     state.compare.jpegOffsetY = 0;
     state.compare.viewScale = null; // re-fit the view itself to the window on a fresh open
-    recomputeProofScale();
+    if (!applyKnownRepeatWidthIfSet()) recomputeProofScale();
     $("compareOverlay").classList.remove("hidden");
     $("compareSlider").value = 0;
     state.compare.mode = "slider";
     drawCompare();
   };
   img.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+}
+
+// Remembers proof-sizing choices per job (same localStorage pattern as the
+// checklist above) across both re-opening Compare for the same job later in
+// this session and relaunching the app entirely. "Known repeat width" is an
+// explicit, job-level ground truth the operator sets once (e.g. from the
+// job spec) that bypasses DPI math entirely for every proof opened for this
+// job from then on; "last used DPI" is just whatever was last typed into
+// the DPI field, remembered so it doesn't need retyping every time.
+function proofSizeStorageKey() { return "tiffcheck_proofsize_" + state.jobName; }
+function loadProofSizeSettings() {
+  try { return JSON.parse(localStorage.getItem(proofSizeStorageKey())) || {}; } catch (e) { return {}; } // corrupt/missing data - just start fresh
+}
+function saveProofSizeSettings(partial) {
+  try { localStorage.setItem(proofSizeStorageKey(), JSON.stringify(Object.assign(loadProofSizeSettings(), partial))); }
+  catch (e) { /* localStorage unavailable (private browsing, quota) - still works, just won't persist */ }
+}
+function syncKnownRepeatWidthField() {
+  $("knownRepeatWidthUnit").textContent = state.rulerUnit;
+  if (document.activeElement === $("knownRepeatWidth")) return; // don't fight the operator's own typing
+  const widthIn = loadProofSizeSettings().knownRepeatWidthIn;
+  const display = widthIn ? (state.rulerUnit === "in" ? widthIn : widthIn * 25.4) : null;
+  $("knownRepeatWidth").value = display ? Math.round(display * 100) / 100 : "";
+}
+// Stored and applied in real-world inches, independent of any DPI - the
+// whole point of this field is to sidestep DPI/metadata confusion entirely,
+// same reasoning as the per-proof Width field below, just remembered at the
+// job level instead of reset for every newly-opened proof.
+$("knownRepeatWidth").addEventListener("input", () => {
+  const raw = +$("knownRepeatWidth").value;
+  if (!(raw > 0)) { saveProofSizeSettings({ knownRepeatWidthIn: null }); return; }
+  saveProofSizeSettings({ knownRepeatWidthIn: state.rulerUnit === "in" ? raw : raw / 25.4 });
+  applyKnownRepeatWidthIfSet();
+});
+function applyKnownRepeatWidthIfSet() {
+  const img = state.compare.jpegImg;
+  const jobDpi = state.plates[0] && state.plates[0].dpi;
+  const widthIn = loadProofSizeSettings().knownRepeatWidthIn;
+  if (!img || !jobDpi || !(widthIn > 0)) return false;
+  state.compare.jpegScale = (widthIn * jobDpi) / img.naturalWidth;
+  drawCompare();
+  syncProofWidthField();
+  return true;
 }
 
 function drawMainMirrorAware(ctx, w, h, sourceCanvas) {
@@ -2192,7 +3145,16 @@ function drawCompare() {
   // the comparison is always against the whole job, never just whatever
   // sub-region deep-zoom crop mode happens to have on screen right now
   const main = state.cropMode ? buildWholeFileComposite().canvas : $("mainCanvas");
-  canvas.width = main.width; canvas.height = main.height;
+  // Setting .width/.height clears and reallocates the canvas's backing
+  // buffer even when the value doesn't actually change - on a heavy job this
+  // canvas is full job resolution (thousands of pixels per side), so doing
+  // that on every single drag event added a real, pointless cost on top of
+  // the unavoidable redraw below. The proof's own position/scale never
+  // change this canvas's size, only its content, so skip the reset whenever
+  // the size already matches.
+  if (canvas.width !== main.width || canvas.height !== main.height) {
+    canvas.width = main.width; canvas.height = main.height;
+  }
   const ctx = canvas.getContext("2d");
   const img = state.compare.jpegImg;
 
@@ -2246,6 +3208,10 @@ window.addEventListener("resize", () => { if (!$("compareOverlay").classList.con
 function updateProofResizeHandle() {
   const handle = $("proofResizeHandle");
   const img = state.compare.jpegImg;
+  // updateProofDimensionLabels() has its own identical not-positioning/no-
+  // image guard, so it always needs to run regardless of which branch below
+  // returns - called first so the early return just below it can't skip it.
+  updateProofDimensionLabels();
   if (!state.compare.positioning || !img) { handle.classList.add("hidden"); return; }
   const canvas = $("compareCanvas");
   const stageRect = $("compareStage").getBoundingClientRect();
@@ -2259,6 +3225,120 @@ function updateProofResizeHandle() {
   handle.style.top = (screenY - stageRect.top) + "px";
 }
 
+// Live width/height readouts along the proof's own top and left edges while
+// positioning - lets the real-world size be read at a glance (and watched
+// update) during a drag, instead of only via the Width field above, which
+// isn't visible without looking away from the image.
+function updateProofDimensionLabels() {
+  const wLabel = $("proofWidthLabel"), hLabel = $("proofHeightLabel");
+  const img = state.compare.jpegImg;
+  if (!state.compare.positioning || !img) {
+    wLabel.classList.add("hidden");
+    hLabel.classList.add("hidden");
+    return;
+  }
+  const canvas = $("compareCanvas");
+  const stageRect = $("compareStage").getBoundingClientRect();
+  const canvasRect = canvas.getBoundingClientRect();
+  const k = canvas.width ? canvasRect.width / canvas.width : 1;
+  const leftCanvasX = state.compare.jpegOffsetX, topCanvasY = state.compare.jpegOffsetY;
+  const rightCanvasX = leftCanvasX + img.naturalWidth * state.compare.jpegScale;
+  const bottomCanvasY = topCanvasY + img.naturalHeight * state.compare.jpegScale;
+  const screenLeft = canvasRect.left + leftCanvasX * k, screenRight = canvasRect.left + rightCanvasX * k;
+  const screenTop = canvasRect.top + topCanvasY * k, screenBottom = canvasRect.top + bottomCanvasY * k;
+
+  const widthDisplay = fileUnitsToDisplay(img.naturalWidth * state.compare.jpegScale);
+  const heightDisplay = fileUnitsToDisplay(img.naturalHeight * state.compare.jpegScale);
+  const unit = state.rulerUnit;
+
+  wLabel.classList.remove("hidden");
+  wLabel.textContent = (Math.round(widthDisplay * 100) / 100) + " " + unit;
+  wLabel.style.left = ((screenLeft + screenRight) / 2 - stageRect.left) + "px";
+  wLabel.style.top = (screenTop - stageRect.top - 14) + "px"; // just above the top edge
+
+  hLabel.classList.remove("hidden");
+  hLabel.textContent = (Math.round(heightDisplay * 100) / 100) + " " + unit;
+  hLabel.style.left = (screenLeft - stageRect.left - 14) + "px"; // just left of the left edge
+  hLabel.style.top = ((screenTop + screenBottom) / 2 - stageRect.top) + "px";
+}
+
+// Resizing or moving the proof both redraw the whole comparison canvas (full
+// job resolution on a heavy job) on every mousemove - and the browser can
+// deliver mousemove far faster than one of those redraws takes. Without any
+// throttling, a fast drag just piles up events faster than they can be
+// drawn: the proof visibly lags behind the cursor, then "catches up" through
+// a burst of queued redraws once the drag pauses - exactly the "not smooth"
+// feel. Collapsing to at most one redraw per animation frame, always using
+// the latest cursor position (or, for the move drag below, the SUM of every
+// delta since the last frame - not just the latest one, since those are
+// relative, not absolute), keeps it tracking the mouse at the display's own
+// rate and drops the stale, pointless redraws instead of queuing them.
+let proofDragRaf = null, proofDragPendingFn = null;
+function scheduleProofDragUpdate(fn) {
+  proofDragPendingFn = fn;
+  if (proofDragRaf) return;
+  proofDragRaf = requestAnimationFrame(() => {
+    proofDragRaf = null;
+    const run = proofDragPendingFn;
+    proofDragPendingFn = null;
+    if (run) run();
+  });
+}
+
+// Snapping for the resize drag below: makes it easy to land the corner
+// exactly on (a) the whole composite's own edges - typically wanted when
+// one repeat should match the full plate - and (b) a real printed object
+// near the cursor in the underlying TIFF composite (the corner/"eye"
+// registration marks a prepress operator actually lines proofs up against
+// are exactly this - small, isolated dark marks right near where a corner
+// gets dragged to). Samples a small window of the composite's own pixels
+// (never the proof JPEG - that stays on a separate canvas, drawn only into
+// compareCanvas, so this never touches tainted/cross-origin image data)
+// around the candidate corner, looking for the nearest column/row that
+// contains ink within reach, independently on each axis.
+const PROOF_SNAP_TOLERANCE_SCREEN_PX = 8;
+const PROOF_SNAP_INK_THRESHOLD = 235; // out of 255 average RGB - anything noticeably darker than white paper
+function sampleNearestInkEdge(ctx, canvasX, canvasY, canvasW, canvasH, toleranceCanvasPx) {
+  const x0 = clamp(Math.round(canvasX - toleranceCanvasPx), 0, canvasW - 1);
+  const x1 = clamp(Math.round(canvasX + toleranceCanvasPx), 0, canvasW - 1);
+  const y0 = clamp(Math.round(canvasY - toleranceCanvasPx), 0, canvasH - 1);
+  const y1 = clamp(Math.round(canvasY + toleranceCanvasPx), 0, canvasH - 1);
+  const w = x1 - x0 + 1, h = y1 - y0 + 1;
+  if (w <= 0 || h <= 0) return { x: null, y: null };
+  let data;
+  try { data = ctx.getImageData(x0, y0, w, h).data; } catch (e) { return { x: null, y: null }; } // nothing to sample against - just skip snapping
+  const isInk = (i) => (data[i] + data[i + 1] + data[i + 2]) / 3 < PROOF_SNAP_INK_THRESHOLD;
+  let bestX = null, bestXDist = Infinity;
+  for (let cx = 0; cx < w; cx++) {
+    let anyInk = false;
+    for (let cy = 0; cy < h && !anyInk; cy++) anyInk = isInk((cy * w + cx) * 4);
+    if (!anyInk) continue;
+    const dist = Math.abs((x0 + cx) - canvasX);
+    if (dist < bestXDist) { bestXDist = dist; bestX = x0 + cx; }
+  }
+  let bestY = null, bestYDist = Infinity;
+  for (let cy = 0; cy < h; cy++) {
+    let anyInk = false;
+    for (let cx = 0; cx < w && !anyInk; cx++) anyInk = isInk((cy * w + cx) * 4);
+    if (!anyInk) continue;
+    const dist = Math.abs((y0 + cy) - canvasY);
+    if (dist < bestYDist) { bestYDist = dist; bestY = y0 + cy; }
+  }
+  return { x: bestX, y: bestY };
+}
+// Picks whichever candidate (the composite's own two edges, 0 and max, plus
+// an optional detected ink-edge position) is closest to value, as long as
+// it's within tolerance - otherwise value passes through unsnapped.
+function snapToNearestCandidate(value, maxValue, toleranceCanvasPx, inkCandidate) {
+  let best = value, bestDist = toleranceCanvasPx, snapped = false;
+  for (const c of [0, maxValue, inkCandidate]) {
+    if (c == null) continue;
+    const d = Math.abs(c - value);
+    if (d <= bestDist) { bestDist = d; best = c; snapped = true; }
+  }
+  return { value: best, snapped };
+}
+
 let proofResizing = false;
 $("proofResizeHandle").addEventListener("mousedown", (e) => {
   e.preventDefault(); // same stray-text-selection issue as the main canvas drag
@@ -2267,24 +3347,34 @@ $("proofResizeHandle").addEventListener("mousedown", (e) => {
 });
 window.addEventListener("mousemove", (e) => {
   if (!proofResizing) return;
-  const img = state.compare.jpegImg;
-  const canvas = $("compareCanvas");
-  const rect = canvas.getBoundingClientRect();
-  if (!img || !rect.width) return;
-  const k = canvas.width / rect.width;
-  // new size = distance from the (fixed) top-left anchor to the cursor,
-  // in the proof's own native pixels, keeping its aspect ratio
-  const canvasX = (e.clientX - rect.left) * k, canvasY = (e.clientY - rect.top) * k;
-  const wScale = (canvasX - state.compare.jpegOffsetX) / img.naturalWidth;
-  const hScale = (canvasY - state.compare.jpegOffsetY) / img.naturalHeight;
-  const newScale = (wScale + hScale) / 2; // average the two axes so a slightly diagonal drag still scales uniformly
-  if (newScale > 0.02) {
-    state.compare.jpegScale = clamp(newScale, 0.02, 40);
-    drawCompare();
-    syncProofWidthField();
-  }
+  const clientX = e.clientX, clientY = e.clientY;
+  scheduleProofDragUpdate(() => {
+    const img = state.compare.jpegImg;
+    const canvas = $("compareCanvas");
+    const rect = canvas.getBoundingClientRect();
+    if (!img || !rect.width) return;
+    const k = canvas.width / rect.width;
+    // new size = distance from the (fixed) top-left anchor to the cursor,
+    // in the proof's own native pixels, keeping its aspect ratio
+    let canvasX = (clientX - rect.left) * k, canvasY = (clientY - rect.top) * k;
+    const toleranceCanvasPx = Math.min(PROOF_SNAP_TOLERANCE_SCREEN_PX * k, 120);
+    const main = state.cropMode ? buildWholeFileComposite().canvas : $("mainCanvas");
+    const ink = sampleNearestInkEdge(main.getContext("2d"), canvasX, canvasY, main.width, main.height, toleranceCanvasPx);
+    const snapX = snapToNearestCandidate(canvasX, main.width, toleranceCanvasPx, ink.x);
+    const snapY = snapToNearestCandidate(canvasY, main.height, toleranceCanvasPx, ink.y);
+    canvasX = snapX.value; canvasY = snapY.value;
+    $("proofResizeHandle").classList.toggle("snapped", snapX.snapped || snapY.snapped);
+    const wScale = (canvasX - state.compare.jpegOffsetX) / img.naturalWidth;
+    const hScale = (canvasY - state.compare.jpegOffsetY) / img.naturalHeight;
+    const newScale = (wScale + hScale) / 2; // average the two axes so a slightly diagonal drag still scales uniformly
+    if (newScale > 0.02) {
+      state.compare.jpegScale = clamp(newScale, 0.02, 40);
+      drawCompare();
+      syncProofWidthField();
+    }
+  });
 });
-window.addEventListener("mouseup", () => { proofResizing = false; });
+window.addEventListener("mouseup", () => { proofResizing = false; $("proofResizeHandle").classList.remove("snapped"); });
 
 $("compareSlider").addEventListener("input", () => { state.compare.mode = "slider"; drawCompare(); });
 $("compareCanvas").addEventListener("click", () => {
@@ -2365,7 +3455,11 @@ function recomputeProofScale() {
   drawCompare();
   syncProofWidthField();
 }
-$("proofDpi").addEventListener("input", recomputeProofScale);
+$("proofDpi").addEventListener("input", () => {
+  const v = +$("proofDpi").value;
+  if (v > 0) saveProofSizeSettings({ lastDpi: Math.round(v) });
+  recomputeProofScale();
+});
 
 // A second, DPI-free way to size the proof: type its real-world width
 // directly (e.g. "70mm" if that's the repeat's known width from the job
@@ -2406,7 +3500,7 @@ $("proofWidthField").addEventListener("input", () => {
 
 $("btnResetProofPosition").addEventListener("click", () => {
   state.compare.jpegOffsetX = 0; state.compare.jpegOffsetY = 0;
-  recomputeProofScale();
+  if (!applyKnownRepeatWidthIfSet()) recomputeProofScale();
 });
 
 // DPI-based scaling needs a correct dpi on both sides - when that's not
@@ -2427,6 +3521,7 @@ $("btnFitProof").addEventListener("click", () => {
 });
 
 let proofDragging = false, proofLastX = 0, proofLastY = 0;
+let proofDragPendingDx = 0, proofDragPendingDy = 0;
 $("compareCanvas").addEventListener("mousedown", (e) => {
   if (!state.compare.positioning) return;
   e.preventDefault(); // same stray-text-selection issue as the main canvas drag
@@ -2435,16 +3530,24 @@ $("compareCanvas").addEventListener("mousedown", (e) => {
 });
 window.addEventListener("mousemove", (e) => {
   if (!proofDragging) return;
-  const dx = e.clientX - proofLastX, dy = e.clientY - proofLastY;
-  // the comparison canvas is shown scaled to fit the window (max-width/height:100%),
-  // so convert screen-pixel drag distance into the canvas's own pixel units
-  const canvas = $("compareCanvas");
-  const rect = canvas.getBoundingClientRect();
-  const k = rect.width ? canvas.width / rect.width : 1;
-  state.compare.jpegOffsetX += dx * k;
-  state.compare.jpegOffsetY += dy * k;
+  // accumulate every event's delta since the last applied frame - not just
+  // the latest one, since these are RELATIVE moves (unlike the resize
+  // handler above, which works from an absolute cursor position) - see
+  // scheduleProofDragUpdate()'s own comment
+  proofDragPendingDx += e.clientX - proofLastX;
+  proofDragPendingDy += e.clientY - proofLastY;
   proofLastX = e.clientX; proofLastY = e.clientY;
-  drawCompare();
+  scheduleProofDragUpdate(() => {
+    // the comparison canvas is shown scaled to fit the window (max-width/height:100%),
+    // so convert screen-pixel drag distance into the canvas's own pixel units
+    const canvas = $("compareCanvas");
+    const rect = canvas.getBoundingClientRect();
+    const k = rect.width ? canvas.width / rect.width : 1;
+    state.compare.jpegOffsetX += proofDragPendingDx * k;
+    state.compare.jpegOffsetY += proofDragPendingDy * k;
+    proofDragPendingDx = 0; proofDragPendingDy = 0;
+    drawCompare();
+  });
 });
 window.addEventListener("mouseup", () => { proofDragging = false; });
 $("compareCanvas").addEventListener("wheel", (e) => {
@@ -2455,7 +3558,9 @@ $("compareCanvas").addEventListener("wheel", (e) => {
     if (compareViewDragging) return;
     e.preventDefault();
     const canvas = $("compareCanvas");
-    if (!e.ctrlKey) {
+    const wheelKind = classifyWheelEvent(e);
+    if (wheelKind === "ignore") return;
+    if (wheelKind === "pan") {
       state.compare.viewPanX -= e.deltaX;
       state.compare.viewPanY -= e.deltaY;
       applyCompareViewTransform();
@@ -2476,7 +3581,9 @@ $("compareCanvas").addEventListener("wheel", (e) => {
   // scale changes while a drag is already in progress
   if (proofDragging) return;
   e.preventDefault();
-  if (!e.ctrlKey) {
+  const wheelKind2 = classifyWheelEvent(e);
+  if (wheelKind2 === "ignore") return;
+  if (wheelKind2 === "pan") {
     // plain two-finger scroll nudges the proof's position instead of its
     // size - same ctrlKey convention as the main canvas (pinch/Ctrl+wheel
     // = resize, anything else = move)
