@@ -2630,6 +2630,9 @@ $("rulerUnitBtn").addEventListener("click", () => {
   state.rulerUnit = state.rulerUnit === "mm" ? "in" : "mm";
   $("rulerUnitBtn").textContent = state.rulerUnit;
   drawRulerBars();
+  syncProofWidthField();
+  syncKnownRepeatWidthField();
+  updateProofDimensionLabels();
 });
 
 function rulerMouseDown(e) {
@@ -2956,11 +2959,16 @@ function parseExifResolution(dv, tiffStart) {
 function openCompareWithBytes(bytes) {
   const jobDpi = state.plates[0] && state.plates[0].dpi;
   $("jobDpiHint").textContent = jobDpi ? `Job: ~${Math.round(jobDpi)} dpi` : "";
+  const sizeSettings = loadProofSizeSettings();
   const parsedDpi = parseJpegDpi(bytes);
-  // 300dpi is far and away the most common proof export resolution - a far
-  // better default starting guess than leaving the field blank (which would
-  // mean "assume same dpi as the job", rarely true) when nothing is embedded
-  $("proofDpi").value = parsedDpi ? Math.round(parsedDpi.x) : 300;
+  // Prefer, in order: this job's remembered last-used DPI (so re-opening a
+  // proof for the same job doesn't need re-entering it every time this
+  // session or the next), then the proof's own embedded resolution, then
+  // the common 300dpi default - all three are just a STARTING guess; "Known
+  // repeat width" below, once set for this job, always wins once the image
+  // has actually loaded (see applyKnownRepeatWidthIfSet()).
+  $("proofDpi").value = sizeSettings.lastDpi || (parsedDpi ? Math.round(parsedDpi.x) : 300);
+  syncKnownRepeatWidthField();
 
   const img = new Image();
   img.onload = () => {
@@ -2968,13 +2976,56 @@ function openCompareWithBytes(bytes) {
     state.compare.jpegOffsetX = 0;
     state.compare.jpegOffsetY = 0;
     state.compare.viewScale = null; // re-fit the view itself to the window on a fresh open
-    recomputeProofScale();
+    if (!applyKnownRepeatWidthIfSet()) recomputeProofScale();
     $("compareOverlay").classList.remove("hidden");
     $("compareSlider").value = 0;
     state.compare.mode = "slider";
     drawCompare();
   };
   img.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+}
+
+// Remembers proof-sizing choices per job (same localStorage pattern as the
+// checklist above) across both re-opening Compare for the same job later in
+// this session and relaunching the app entirely. "Known repeat width" is an
+// explicit, job-level ground truth the operator sets once (e.g. from the
+// job spec) that bypasses DPI math entirely for every proof opened for this
+// job from then on; "last used DPI" is just whatever was last typed into
+// the DPI field, remembered so it doesn't need retyping every time.
+function proofSizeStorageKey() { return "tiffcheck_proofsize_" + state.jobName; }
+function loadProofSizeSettings() {
+  try { return JSON.parse(localStorage.getItem(proofSizeStorageKey())) || {}; } catch (e) { return {}; } // corrupt/missing data - just start fresh
+}
+function saveProofSizeSettings(partial) {
+  try { localStorage.setItem(proofSizeStorageKey(), JSON.stringify(Object.assign(loadProofSizeSettings(), partial))); }
+  catch (e) { /* localStorage unavailable (private browsing, quota) - still works, just won't persist */ }
+}
+function syncKnownRepeatWidthField() {
+  $("knownRepeatWidthUnit").textContent = state.rulerUnit;
+  if (document.activeElement === $("knownRepeatWidth")) return; // don't fight the operator's own typing
+  const widthIn = loadProofSizeSettings().knownRepeatWidthIn;
+  const display = widthIn ? (state.rulerUnit === "in" ? widthIn : widthIn * 25.4) : null;
+  $("knownRepeatWidth").value = display ? Math.round(display * 100) / 100 : "";
+}
+// Stored and applied in real-world inches, independent of any DPI - the
+// whole point of this field is to sidestep DPI/metadata confusion entirely,
+// same reasoning as the per-proof Width field below, just remembered at the
+// job level instead of reset for every newly-opened proof.
+$("knownRepeatWidth").addEventListener("input", () => {
+  const raw = +$("knownRepeatWidth").value;
+  if (!(raw > 0)) { saveProofSizeSettings({ knownRepeatWidthIn: null }); return; }
+  saveProofSizeSettings({ knownRepeatWidthIn: state.rulerUnit === "in" ? raw : raw / 25.4 });
+  applyKnownRepeatWidthIfSet();
+});
+function applyKnownRepeatWidthIfSet() {
+  const img = state.compare.jpegImg;
+  const jobDpi = state.plates[0] && state.plates[0].dpi;
+  const widthIn = loadProofSizeSettings().knownRepeatWidthIn;
+  if (!img || !jobDpi || !(widthIn > 0)) return false;
+  state.compare.jpegScale = (widthIn * jobDpi) / img.naturalWidth;
+  drawCompare();
+  syncProofWidthField();
+  return true;
 }
 
 function drawMainMirrorAware(ctx, w, h, sourceCanvas) {
@@ -3074,6 +3125,10 @@ window.addEventListener("resize", () => { if (!$("compareOverlay").classList.con
 function updateProofResizeHandle() {
   const handle = $("proofResizeHandle");
   const img = state.compare.jpegImg;
+  // updateProofDimensionLabels() has its own identical not-positioning/no-
+  // image guard, so it always needs to run regardless of which branch below
+  // returns - called first so the early return just below it can't skip it.
+  updateProofDimensionLabels();
   if (!state.compare.positioning || !img) { handle.classList.add("hidden"); return; }
   const canvas = $("compareCanvas");
   const stageRect = $("compareStage").getBoundingClientRect();
@@ -3085,6 +3140,43 @@ function updateProofResizeHandle() {
   handle.classList.remove("hidden");
   handle.style.left = (screenX - stageRect.left) + "px";
   handle.style.top = (screenY - stageRect.top) + "px";
+}
+
+// Live width/height readouts along the proof's own top and left edges while
+// positioning - lets the real-world size be read at a glance (and watched
+// update) during a drag, instead of only via the Width field above, which
+// isn't visible without looking away from the image.
+function updateProofDimensionLabels() {
+  const wLabel = $("proofWidthLabel"), hLabel = $("proofHeightLabel");
+  const img = state.compare.jpegImg;
+  if (!state.compare.positioning || !img) {
+    wLabel.classList.add("hidden");
+    hLabel.classList.add("hidden");
+    return;
+  }
+  const canvas = $("compareCanvas");
+  const stageRect = $("compareStage").getBoundingClientRect();
+  const canvasRect = canvas.getBoundingClientRect();
+  const k = canvas.width ? canvasRect.width / canvas.width : 1;
+  const leftCanvasX = state.compare.jpegOffsetX, topCanvasY = state.compare.jpegOffsetY;
+  const rightCanvasX = leftCanvasX + img.naturalWidth * state.compare.jpegScale;
+  const bottomCanvasY = topCanvasY + img.naturalHeight * state.compare.jpegScale;
+  const screenLeft = canvasRect.left + leftCanvasX * k, screenRight = canvasRect.left + rightCanvasX * k;
+  const screenTop = canvasRect.top + topCanvasY * k, screenBottom = canvasRect.top + bottomCanvasY * k;
+
+  const widthDisplay = fileUnitsToDisplay(img.naturalWidth * state.compare.jpegScale);
+  const heightDisplay = fileUnitsToDisplay(img.naturalHeight * state.compare.jpegScale);
+  const unit = state.rulerUnit;
+
+  wLabel.classList.remove("hidden");
+  wLabel.textContent = (Math.round(widthDisplay * 100) / 100) + " " + unit;
+  wLabel.style.left = ((screenLeft + screenRight) / 2 - stageRect.left) + "px";
+  wLabel.style.top = (screenTop - stageRect.top - 14) + "px"; // just above the top edge
+
+  hLabel.classList.remove("hidden");
+  hLabel.textContent = (Math.round(heightDisplay * 100) / 100) + " " + unit;
+  hLabel.style.left = (screenLeft - stageRect.left - 14) + "px"; // just left of the left edge
+  hLabel.style.top = ((screenTop + screenBottom) / 2 - stageRect.top) + "px";
 }
 
 // Resizing or moving the proof both redraw the whole comparison canvas (full
@@ -3110,6 +3202,60 @@ function scheduleProofDragUpdate(fn) {
   });
 }
 
+// Snapping for the resize drag below: makes it easy to land the corner
+// exactly on (a) the whole composite's own edges - typically wanted when
+// one repeat should match the full plate - and (b) a real printed object
+// near the cursor in the underlying TIFF composite (the corner/"eye"
+// registration marks a prepress operator actually lines proofs up against
+// are exactly this - small, isolated dark marks right near where a corner
+// gets dragged to). Samples a small window of the composite's own pixels
+// (never the proof JPEG - that stays on a separate canvas, drawn only into
+// compareCanvas, so this never touches tainted/cross-origin image data)
+// around the candidate corner, looking for the nearest column/row that
+// contains ink within reach, independently on each axis.
+const PROOF_SNAP_TOLERANCE_SCREEN_PX = 8;
+const PROOF_SNAP_INK_THRESHOLD = 235; // out of 255 average RGB - anything noticeably darker than white paper
+function sampleNearestInkEdge(ctx, canvasX, canvasY, canvasW, canvasH, toleranceCanvasPx) {
+  const x0 = clamp(Math.round(canvasX - toleranceCanvasPx), 0, canvasW - 1);
+  const x1 = clamp(Math.round(canvasX + toleranceCanvasPx), 0, canvasW - 1);
+  const y0 = clamp(Math.round(canvasY - toleranceCanvasPx), 0, canvasH - 1);
+  const y1 = clamp(Math.round(canvasY + toleranceCanvasPx), 0, canvasH - 1);
+  const w = x1 - x0 + 1, h = y1 - y0 + 1;
+  if (w <= 0 || h <= 0) return { x: null, y: null };
+  let data;
+  try { data = ctx.getImageData(x0, y0, w, h).data; } catch (e) { return { x: null, y: null }; } // nothing to sample against - just skip snapping
+  const isInk = (i) => (data[i] + data[i + 1] + data[i + 2]) / 3 < PROOF_SNAP_INK_THRESHOLD;
+  let bestX = null, bestXDist = Infinity;
+  for (let cx = 0; cx < w; cx++) {
+    let anyInk = false;
+    for (let cy = 0; cy < h && !anyInk; cy++) anyInk = isInk((cy * w + cx) * 4);
+    if (!anyInk) continue;
+    const dist = Math.abs((x0 + cx) - canvasX);
+    if (dist < bestXDist) { bestXDist = dist; bestX = x0 + cx; }
+  }
+  let bestY = null, bestYDist = Infinity;
+  for (let cy = 0; cy < h; cy++) {
+    let anyInk = false;
+    for (let cx = 0; cx < w && !anyInk; cx++) anyInk = isInk((cy * w + cx) * 4);
+    if (!anyInk) continue;
+    const dist = Math.abs((y0 + cy) - canvasY);
+    if (dist < bestYDist) { bestYDist = dist; bestY = y0 + cy; }
+  }
+  return { x: bestX, y: bestY };
+}
+// Picks whichever candidate (the composite's own two edges, 0 and max, plus
+// an optional detected ink-edge position) is closest to value, as long as
+// it's within tolerance - otherwise value passes through unsnapped.
+function snapToNearestCandidate(value, maxValue, toleranceCanvasPx, inkCandidate) {
+  let best = value, bestDist = toleranceCanvasPx, snapped = false;
+  for (const c of [0, maxValue, inkCandidate]) {
+    if (c == null) continue;
+    const d = Math.abs(c - value);
+    if (d <= bestDist) { bestDist = d; best = c; snapped = true; }
+  }
+  return { value: best, snapped };
+}
+
 let proofResizing = false;
 $("proofResizeHandle").addEventListener("mousedown", (e) => {
   e.preventDefault(); // same stray-text-selection issue as the main canvas drag
@@ -3127,7 +3273,14 @@ window.addEventListener("mousemove", (e) => {
     const k = canvas.width / rect.width;
     // new size = distance from the (fixed) top-left anchor to the cursor,
     // in the proof's own native pixels, keeping its aspect ratio
-    const canvasX = (clientX - rect.left) * k, canvasY = (clientY - rect.top) * k;
+    let canvasX = (clientX - rect.left) * k, canvasY = (clientY - rect.top) * k;
+    const toleranceCanvasPx = Math.min(PROOF_SNAP_TOLERANCE_SCREEN_PX * k, 120);
+    const main = state.cropMode ? buildWholeFileComposite().canvas : $("mainCanvas");
+    const ink = sampleNearestInkEdge(main.getContext("2d"), canvasX, canvasY, main.width, main.height, toleranceCanvasPx);
+    const snapX = snapToNearestCandidate(canvasX, main.width, toleranceCanvasPx, ink.x);
+    const snapY = snapToNearestCandidate(canvasY, main.height, toleranceCanvasPx, ink.y);
+    canvasX = snapX.value; canvasY = snapY.value;
+    $("proofResizeHandle").classList.toggle("snapped", snapX.snapped || snapY.snapped);
     const wScale = (canvasX - state.compare.jpegOffsetX) / img.naturalWidth;
     const hScale = (canvasY - state.compare.jpegOffsetY) / img.naturalHeight;
     const newScale = (wScale + hScale) / 2; // average the two axes so a slightly diagonal drag still scales uniformly
@@ -3138,7 +3291,7 @@ window.addEventListener("mousemove", (e) => {
     }
   });
 });
-window.addEventListener("mouseup", () => { proofResizing = false; });
+window.addEventListener("mouseup", () => { proofResizing = false; $("proofResizeHandle").classList.remove("snapped"); });
 
 $("compareSlider").addEventListener("input", () => { state.compare.mode = "slider"; drawCompare(); });
 $("compareCanvas").addEventListener("click", () => {
@@ -3219,7 +3372,11 @@ function recomputeProofScale() {
   drawCompare();
   syncProofWidthField();
 }
-$("proofDpi").addEventListener("input", recomputeProofScale);
+$("proofDpi").addEventListener("input", () => {
+  const v = +$("proofDpi").value;
+  if (v > 0) saveProofSizeSettings({ lastDpi: Math.round(v) });
+  recomputeProofScale();
+});
 
 // A second, DPI-free way to size the proof: type its real-world width
 // directly (e.g. "70mm" if that's the repeat's known width from the job
@@ -3260,7 +3417,7 @@ $("proofWidthField").addEventListener("input", () => {
 
 $("btnResetProofPosition").addEventListener("click", () => {
   state.compare.jpegOffsetX = 0; state.compare.jpegOffsetY = 0;
-  recomputeProofScale();
+  if (!applyKnownRepeatWidthIfSet()) recomputeProofScale();
 });
 
 // DPI-based scaling needs a correct dpi on both sides - when that's not

@@ -404,6 +404,14 @@ input[type="text"], input[type="number"] {
   cursor: nwse-resize;
 }
 .proof-resize-handle.hidden { display: none; }
+.proof-resize-handle.snapped { background: #4caf50; }
+.proof-dim-label {
+  position: absolute; background: rgba(0,0,0,.75); color: #fff; font-size: 11px;
+  padding: 2px 6px; border-radius: 3px; pointer-events: none; white-space: nowrap; z-index: 2;
+  transform: translate(-50%, -50%);
+}
+.proof-dim-label-h { transform: translate(-50%, -50%) rotate(-90deg); }
+.proof-dim-label.hidden { display: none; }
 .compare-wrap .chint { color: var(--text-dim); font-size: 12px; }
 .dpi-field { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-dim); white-space: nowrap; }
 .dpi-field input {
