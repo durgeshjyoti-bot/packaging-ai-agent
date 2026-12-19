@@ -147,11 +147,28 @@ function showScreen(id) {
    Step 1: choose folder, read TIFF headers cheaply
    ============================================================ */
 $("btnChooseFolder").addEventListener("click", chooseFolder);
+$("btnChooseFiles").addEventListener("click", chooseFiles);
 $("dropZone").addEventListener("click", (e) => { if (e.target.tagName !== "BUTTON") chooseFolder(); });
 
 async function chooseFolder() {
   const result = await window.desktop.chooseJobFolder();
   if (!result) return; // user cancelled the native dialog
+  await loadChosenFiles(result);
+}
+
+// Same load path as chooseFolder(), but for one or two files picked
+// directly (window.desktop.chooseJobFiles()) instead of a whole folder -
+// e.g. spot-checking just a couple of separations without needing them in
+// their own folder first. Everything past the picker itself (header
+// reads, resolution grouping, color assignment) is identical either way,
+// since both resolve to the same {folderPath, folderName, files} shape.
+async function chooseFiles() {
+  const result = await window.desktop.chooseJobFiles();
+  if (!result) return; // user cancelled the native dialog
+  await loadChosenFiles(result);
+}
+
+async function loadChosenFiles(result) {
   const files = result.files;
   state.allFiles = files;
   state.jobFolderPath = result.folderPath;
@@ -522,14 +539,24 @@ const NAMED_COLORS = [
   { label: "M", title: "Process Magenta", cmyk: { c: 0, m: 100, y: 0, k: 0 } },
   { label: "Y", title: "Process Yellow", cmyk: { c: 0, m: 0, y: 100, k: 0 } },
   { label: "K", title: "Process Black", cmyk: { c: 0, m: 0, y: 0, k: 100 } },
-  { label: "White", title: "White ink (tinted for visibility)", cmyk: { c: 0, m: 0, y: 0, k: 0 }, kind: "white" },
+  // 30% K rather than true 0-ink white - true white renders as literally
+  // nothing against the white canvas/page background, which made this quick
+  // pick look like a no-op. 30% is enough to make a white plate's actual
+  // ink coverage pattern visible at a glance, the same reason colorKind
+  // "white" already re-tints a near-white composite pixel for display (see
+  // the two `plate.colorKind === "white"` checks below) - this just makes
+  // the DEFAULT assigned color itself follow that same visibility intent
+  // instead of starting invisible until manually dragged off 0.
+  { label: "White", title: "White ink (shown as 30% black for visibility)", cmyk: { c: 0, m: 0, y: 0, k: 30 }, kind: "white" },
   { label: "Varnish", title: "Varnish/coating", cmyk: { c: 0, m: 0, y: 0, k: 0 }, kind: "varnish" }
 ];
 const PRESETS = [
+  { label: "Red", cmyk: { c: 0, m: 100, y: 100, k: 0 } },
   { label: "Orange", cmyk: { c: 0, m: 50, y: 100, k: 0 } },
   { label: "Green", cmyk: { c: 75, m: 0, y: 100, k: 0 } },
-  { label: "Violet", cmyk: { c: 60, m: 70, y: 0, k: 0 } },
+  { label: "Purple", cmyk: { c: 60, m: 70, y: 0, k: 0 } },
   { label: "Brown", cmyk: { c: 20, m: 60, y: 90, k: 40 } },
+  { label: "Dark Brown", cmyk: { c: 30, m: 65, y: 80, k: 60 } },
   { label: "Gray 50%", cmyk: { c: 0, m: 0, y: 0, k: 50 } }
 ];
 
@@ -544,17 +571,23 @@ function openColorPopover(anchorEl, plate, onApply) {
 
   function rgbNow() { return cmykToRgb(working.c, working.m, working.y, working.k); }
 
+  // Writes a numeric value into a row's number-input readout, but never
+  // while the operator is actively typing in that exact field - otherwise
+  // every synced redraw (which syncSpans() is, from a slider drag too)
+  // would stomp on a half-typed value and move the cursor/selection,
+  // making it effectively impossible to type a number in at all.
+  function setNumField(id, value) {
+    const el = pop.querySelector("#" + id);
+    if (document.activeElement !== el) el.value = value;
+  }
   function syncSpans() {
-    ["C", "M", "Y", "K"].forEach(ch => {
-      const row = pop.querySelector("#s" + ch).parentElement;
-      row.querySelector("span").textContent = working[ch.toLowerCase()];
-    });
+    ["C", "M", "Y", "K"].forEach(ch => setNumField("n" + ch, working[ch.toLowerCase()]));
     // the V (brightness) row's value readout - was left permanently empty
     // (just its styled background box, with nothing ever written into it),
     // which looked like a stray disconnected bar floating past the slider
     const vPct = Math.round(rgbToHsv(...rgbNow()).v * 100);
     pop.querySelector("#pvValue").value = vPct;
-    pop.querySelector("#pvValueSpan").textContent = vPct;
+    setNumField("pvValueNum", vPct);
   }
 
   function render() {
@@ -569,22 +602,38 @@ function openColorPopover(anchorEl, plate, onApply) {
         <canvas id="pvWheel" width="120" height="120"></canvas>
         <div class="meta" style="color:#9aa1ab;">Click the wheel for hue/saturation</div>
       </div>
-      <div class="cmyk-row"><label>V</label><input type="range" id="pvValue" min="0" max="100" value="${Math.round(rgbToHsv(r,g,b).v*100)}"><span id="pvValueSpan">${Math.round(rgbToHsv(r,g,b).v*100)}</span></div>
+      <div class="cmyk-row"><label>V</label><input type="range" id="pvValue" min="0" max="100" value="${Math.round(rgbToHsv(r,g,b).v*100)}"><input type="number" class="cmyk-num" id="pvValueNum" min="0" max="100" value="${Math.round(rgbToHsv(r,g,b).v*100)}"></div>
       <div class="pv-section-label">CMYK</div>
-      <div class="cmyk-row"><label>C</label><input type="range" id="sC" min="0" max="100" value="${working.c}"><span>${working.c}</span></div>
-      <div class="cmyk-row"><label>M</label><input type="range" id="sM" min="0" max="100" value="${working.m}"><span>${working.m}</span></div>
-      <div class="cmyk-row"><label>Y</label><input type="range" id="sY" min="0" max="100" value="${working.y}"><span>${working.y}</span></div>
-      <div class="cmyk-row"><label>K</label><input type="range" id="sK" min="0" max="100" value="${working.k}"><span>${working.k}</span></div>
+      <div class="cmyk-row"><label>C</label><input type="range" id="sC" min="0" max="100" value="${working.c}"><input type="number" class="cmyk-num" id="nC" min="0" max="100" value="${working.c}"></div>
+      <div class="cmyk-row"><label>M</label><input type="range" id="sM" min="0" max="100" value="${working.m}"><input type="number" class="cmyk-num" id="nM" min="0" max="100" value="${working.m}"></div>
+      <div class="cmyk-row"><label>Y</label><input type="range" id="sY" min="0" max="100" value="${working.y}"><input type="number" class="cmyk-num" id="nY" min="0" max="100" value="${working.y}"></div>
+      <div class="cmyk-row"><label>K</label><input type="range" id="sK" min="0" max="100" value="${working.k}"><input type="number" class="cmyk-num" id="nK" min="0" max="100" value="${working.k}"></div>
       <div class="pv-section-label">Presets</div>
       <div class="presets" id="pvPresets"></div>
       <div class="close-row"><button id="pvClose" class="primary">Done</button></div>
     `;
+    // Typing a value directly (vs. only dragging the slider) needs the
+    // number input kept in sync with its range sibling in both directions,
+    // and the typed value clamped/rounded only once the operator leaves the
+    // field (on every keystroke would fight an in-progress "2" on the way
+    // to typing "20") - working[] itself still updates live on every
+    // keystroke so the preview/swatch tracks what's typed so far.
     ["C", "M", "Y", "K"].forEach(ch => {
       const input = pop.querySelector("#s" + ch);
+      const numInput = pop.querySelector("#n" + ch);
       input.addEventListener("input", () => {
         working[ch.toLowerCase()] = +input.value;
         syncSpans(); drawWheel(); applyLive();
       });
+      numInput.addEventListener("input", () => {
+        const v = numInput.value === "" ? 0 : +numInput.value;
+        if (Number.isNaN(v)) return;
+        working[ch.toLowerCase()] = clamp(Math.round(v), 0, 100);
+        input.value = working[ch.toLowerCase()];
+        drawWheel(); applyLive();
+      });
+      numInput.addEventListener("blur", () => { numInput.value = working[ch.toLowerCase()]; });
+      numInput.addEventListener("keydown", (e) => { if (e.key === "Enter") numInput.blur(); });
     });
     pop.querySelector("#pvValue").addEventListener("input", (e) => {
       const hsv = rgbToHsv(...rgbNow());
@@ -595,6 +644,23 @@ function openColorPopover(anchorEl, plate, onApply) {
       pop.querySelector("#sY").value = c2.y; pop.querySelector("#sK").value = c2.k;
       syncSpans(); drawWheel(); applyLive();
     });
+    const pvValueNum = pop.querySelector("#pvValueNum");
+    pvValueNum.addEventListener("input", () => {
+      const v = pvValueNum.value === "" ? 0 : +pvValueNum.value;
+      if (Number.isNaN(v)) return;
+      const vClamped = clamp(Math.round(v), 0, 100);
+      const hsv = rgbToHsv(...rgbNow());
+      const [r2, g2, b2] = hsvToRgb(hsv.h, hsv.s, vClamped / 100);
+      working = rgbToApproxCmyk(r2, g2, b2);
+      pop.querySelector("#pvValue").value = vClamped;
+      pop.querySelector("#sC").value = working.c; pop.querySelector("#sM").value = working.m;
+      pop.querySelector("#sY").value = working.y; pop.querySelector("#sK").value = working.k;
+      setNumField("nC", working.c); setNumField("nM", working.m);
+      setNumField("nY", working.y); setNumField("nK", working.k);
+      drawWheel(); applyLive();
+    });
+    pvValueNum.addEventListener("blur", () => { pvValueNum.value = Math.round(rgbToHsv(...rgbNow()).v * 100); });
+    pvValueNum.addEventListener("keydown", (e) => { if (e.key === "Enter") pvValueNum.blur(); });
 
     function pickColor(cmyk, kind) {
       working = { ...cmyk };
@@ -683,13 +749,29 @@ function openColorPopover(anchorEl, plate, onApply) {
     cnv.onmousedown = (ev) => { drag.active = true; pick(ev); };
   }
 
+  // onApply() (see the Assign-colors swatch click handler) runs
+  // buildLayerCanvas() - a synchronous, full-resolution per-pixel re-tint of
+  // the ENTIRE plate (up to the 8000px safety cap, i.e. up to ~64 million
+  // pixels) plus a thumbnail redraw - on the main thread. applyLive() used
+  // to call it on every single "input" event, which is fine for the
+  // occasional slow slider nudge but not for a fast drag, and especially
+  // not for typing a number: 3 keystrokes for "100" queued 3 of these full
+  // rebuilds back to back with nothing yielding in between, which on a
+  // heavy job froze/crashed the popover (and the whole renderer) instead of
+  // just updating a color. The popover's own live preview (swatch/hex, wheel)
+  // still updates every tick since that's cheap - only the expensive
+  // external rebuild is debounced, and flushed immediately on close so the
+  // final value a keystroke/drag landed on never gets silently dropped.
+  let applyDebounceTimer = null;
+  function flushApply() { clearTimeout(applyDebounceTimer); applyDebounceTimer = null; onApply(); }
   function applyLive() {
     plate.color = { ...working };
     if (plate.colorKind === "unassigned") plate.colorKind = "normal";
     const hex = rgbToHex(...rgbNow());
     pop.querySelector(".pv-big").style.background = hex;
     pop.querySelector(".pv-hex").textContent = hex.toUpperCase();
-    onApply();
+    clearTimeout(applyDebounceTimer);
+    applyDebounceTimer = setTimeout(flushApply, 120);
   }
 
   function onWinMove(ev) { if (drag.active && currentPick) currentPick(ev); }
@@ -703,6 +785,7 @@ function openColorPopover(anchorEl, plate, onApply) {
     if (!path.includes(pop) && ev.target !== anchorEl) closePopover();
   }
   function closePopover() {
+    if (applyDebounceTimer) flushApply(); // don't drop the last typed/dragged value still pending
     pop.classList.add("hidden");
     window.removeEventListener("mousemove", onWinMove);
     window.removeEventListener("mouseup", onWinUp);
