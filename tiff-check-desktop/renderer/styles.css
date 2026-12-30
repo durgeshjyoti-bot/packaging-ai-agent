@@ -352,10 +352,24 @@ input[type="text"], input[type="number"] {
   display: flex; align-items: center; gap: 10px; padding: 8px 14px;
   background: var(--panel); border-bottom: 1px solid var(--border);
 }
-.compare-stage { flex: 1; position: relative; overflow: hidden; background: #121316; }
-.compare-stage canvas { position: absolute; top: 0; left: 0; cursor: grab; }
-.compare-stage canvas.positioning { cursor: move; }
-.compare-stage canvas.panning { cursor: grabbing; }
+.compare-stage { flex: 1; position: relative; overflow: hidden; background: #121316; cursor: grab; }
+.compare-stage.positioning { cursor: move; }
+.compare-stage.panning { cursor: grabbing; }
+/* the view zoom/pan lives on the wrapper, so both layers move as one and the
+   proof's own position/scale can stay a separate transform on its own canvas */
+#compareLayers { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
+/* pointer events belong to the stage - the layers would otherwise swallow the
+   drag/click/wheel handlers that move the proof and the view */
+#compareLayers > * { position: absolute; top: 0; left: 0; pointer-events: none; }
+#compareProof { transform-origin: 0 0; }
+#compareProof.diff { mix-blend-mode: difference; }
+#compareWhite { background: #fff; }
+.align-status {
+  position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 3;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+  padding: 7px 12px; font-size: 12px; color: var(--text); white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0,0,0,.5);
+}
 .proof-resize-handle {
   position: absolute; width: 16px; height: 16px; margin: -8px 0 0 -8px;
   background: var(--accent); border: 2px solid #fff; border-radius: 3px;

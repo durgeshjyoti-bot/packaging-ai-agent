@@ -15,7 +15,13 @@ const state = {
   scale: 1,
   panX: 0,
   panY: 0,
-  compare: { mode: "slider", blinkShowJpeg: false, jpegImg: null, jpegOffsetX: 0, jpegOffsetY: 0, jpegScale: 1, positioning: false, viewScale: null, viewPanX: 0, viewPanY: 0 },
+  compare: {
+    mode: "slider", blinkShowJpeg: false, jpegImg: null,
+    jpegOffsetX: 0, jpegOffsetY: 0, jpegScale: 1, positioning: false,
+    viewScale: null, viewPanX: 0, viewPanY: 0,
+    baseScale: 1, // real file pixels per compare-base pixel (the sheet is capped at CANVAS_SAFE_DIM)
+    pitch: null   // {x,y} step-and-repeat pitch in base px, found by Auto Align
+  },
   fallbackIdx: 0,
   mirrored: false,
   rotation: 0, // 0 | 90 | 180 | 270 - baked into the composite canvas itself, see rotateCanvas()
@@ -1197,7 +1203,7 @@ $("btnMirror").addEventListener("click", () => {
   $("btnMirrorLabel").textContent = state.mirrored ? "View: Reverse (mirrored)" : "View: Surface (normal)";
   $("btnMirror").classList.toggle("active", state.mirrored);
   applyTransform();
-  if (!$("compareOverlay").classList.contains("hidden")) drawCompare();
+  if (!$("compareOverlay").classList.contains("hidden")) rebuildCompareBase();
 });
 
 /* ---- zoom / pan ---- */
@@ -1869,11 +1875,13 @@ function openCompareWithBytes(bytes) {
     state.compare.jpegOffsetX = 0;
     state.compare.jpegOffsetY = 0;
     state.compare.viewScale = null; // re-fit the view itself to the window on a fresh open
-    recomputeProofScale();
+    state.compare.mode = "slider";
+    state.compare.pitch = null;     // repeat pitch of the sheet, filled in by Auto Align
     $("compareOverlay").classList.remove("hidden");
     $("compareSlider").value = 0;
-    state.compare.mode = "slider";
-    drawCompare();
+    rebuildCompareBase(); // the sheet is rasterised ONCE here, never per drag frame
+    drawProofLayer();
+    recomputeProofScale();
   };
   img.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
 }
@@ -1889,49 +1897,98 @@ function drawMainMirrorAware(ctx, w, h, sourceCanvas) {
   }
 }
 
-// the TIFF job is usually step-and-repeat (many copies tiled across the
-// plate) but the JPEG proof from the press/customer is usually a single-up
-// shot of one repeat - so the proof needs to be dragged/scaled into place
-// over one repeat before blink/slider comparison means anything.
-function drawJpegLayer(ctx) {
-  const img = state.compare.jpegImg;
-  if (!img) return;
-  // draw at the proof's own real pixel size (not stretched to the composite's
-  // size) - the TIFF job is step-and-repeat and the proof is a single-up
-  // shot of one repeat, so they are never the same size, and stretching one
-  // to fill the other is exactly what made it impossible to align them
-  ctx.save();
-  ctx.translate(state.compare.jpegOffsetX, state.compare.jpegOffsetY);
-  ctx.scale(state.compare.jpegScale, state.compare.jpegScale);
-  ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight);
-  ctx.restore();
-}
+/* ============================================================
+   Compare: two stacked layers
+   ------------------------------------------------------------
+   The composite and the proof are separate canvases rather than being
+   re-blended into one. The old single-canvas version called drawCompare()
+   on every mousemove, and each call resized (i.e. reallocated and cleared)
+   a sheet-sized canvas, redrew the whole step-and-repeat composite, and -
+   in deep-zoom crop mode - re-composited every plate from scratch just to
+   move the proof a few pixels. Moving the proof is now a CSS transform on
+   its own canvas: no pixels are touched at all.
+   ============================================================ */
 
-function drawCompare() {
-  const canvas = $("compareCanvas");
+// Rasterises the composite into the base layer. Only called when the thing
+// underneath actually changes (compare opened, mirror toggled) - not on drag.
+function rebuildCompareBase() {
   // the comparison is always against the whole job, never just whatever
   // sub-region deep-zoom crop mode happens to have on screen right now
-  const main = state.cropMode ? buildWholeFileComposite().canvas : $("mainCanvas");
-  canvas.width = main.width; canvas.height = main.height;
-  const ctx = canvas.getContext("2d");
-  const img = state.compare.jpegImg;
-
-  if (state.compare.mode === "blink") {
-    if (state.compare.blinkShowJpeg && img) {
-      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
-      drawJpegLayer(ctx);
-    } else {
-      drawMainMirrorAware(ctx, canvas.width, canvas.height, main);
-    }
+  let main, preRotW;
+  if (state.cropMode) {
+    const built = buildWholeFileComposite();
+    main = built.canvas; preRotW = built.preRotW;
   } else {
-    drawMainMirrorAware(ctx, canvas.width, canvas.height, main);
-    if (img) {
-      ctx.globalAlpha = (+$("compareSlider").value) / 100;
-      drawJpegLayer(ctx);
-      ctx.globalAlpha = 1;
-    }
+    main = $("mainCanvas");
+    preRotW = (state.rotation === 90 || state.rotation === 270) ? main.height : main.width;
   }
+  // real file pixels per base-layer pixel. A big sheet is capped to
+  // CANVAS_SAFE_DIM when composited, so base pixels are NOT file pixels, and
+  // every mm/inch readout in this overlay has to go through this factor.
+  const ref = state.plates[0];
+  state.compare.baseScale = (ref && preRotW) ? ref.width / preRotW : 1;
+
+  const base = $("compareBase");
+  if (base.width !== main.width || base.height !== main.height) {
+    base.width = main.width; base.height = main.height;
+  }
+  const ctx = base.getContext("2d");
+  ctx.clearRect(0, 0, base.width, base.height);
+  drawMainMirrorAware(ctx, base.width, base.height, main);
+
+  const white = $("compareWhite");
+  white.style.width = base.width + "px";
+  white.style.height = base.height + "px";
   applyCompareViewTransform();
+}
+
+// The proof is rasterised once at its own native pixel size; where it sits
+// and how big it is are pure CSS transform (see updateProofTransform).
+function drawProofLayer() {
+  const img = state.compare.jpegImg;
+  const c = $("compareProof");
+  if (!img) { c.width = 0; c.height = 0; return; }
+  c.width = img.naturalWidth; c.height = img.naturalHeight;
+  c.getContext("2d").drawImage(img, 0, 0);
+}
+
+// The hot path during a drag - one style write, no raster work.
+function updateProofTransform() {
+  $("compareProof").style.transform =
+    `translate(${state.compare.jpegOffsetX}px, ${state.compare.jpegOffsetY}px) scale(${state.compare.jpegScale})`;
+}
+
+// Which layers are visible and how the proof combines with the composite.
+// "diff" subtracts one from the other: a misaligned proof shows bright ghost
+// edges that collapse to near-black the moment it lands, so alignment stops
+// being a judgement call. Amplify multiplies what's left, which is what makes
+// small misregistration and faint color shifts visible at all.
+function updateCompareMode() {
+  const m = state.compare.mode;
+  const hasProof = !!state.compare.jpegImg;
+  const showProofOnly = (m === "blink" && state.compare.blinkShowJpeg && hasProof);
+  $("compareBase").classList.toggle("hidden", showProofOnly);
+  $("compareWhite").classList.toggle("hidden", !showProofOnly);
+
+  const proof = $("compareProof");
+  proof.classList.toggle("hidden", !hasProof || (m === "blink" && !state.compare.blinkShowJpeg));
+  proof.classList.toggle("diff", m === "diff");
+  proof.style.opacity = (m === "slider") ? ((+$("compareSlider").value) / 100) : 1;
+
+  const amp = (m === "diff") ? +$("diffAmp").value : 1;
+  $("compareLayers").style.filter = amp > 1 ? `brightness(${amp})` : "";
+  $("diffAmpLabel").textContent = amp + "×";
+  $("diffAmpWrap").classList.toggle("hidden", m !== "diff");
+  $("blendSliderWrap").classList.toggle("hidden", m === "diff");
+  $("btnDiffMode").classList.toggle("active", m === "diff");
+}
+
+// Kept under the old name so every existing caller (slider, blink, wheel,
+// drag, width field, mirror) still works - it is just cheap now.
+function drawCompare() {
+  updateCompareMode();
+  updateProofTransform();
+  updateProofResizeHandle();
 }
 
 // Zoom/pan of the compare *view* itself - separate from jpegScale/jpegOffset
@@ -1941,17 +1998,17 @@ function drawCompare() {
 // Proof at all.
 const COMPARE_MAX_SCALE = 40;
 function applyCompareViewTransform() {
-  const canvas = $("compareCanvas");
+  const base = $("compareBase");
   const stageEl = $("compareStage");
-  if (!canvas.width || !stageEl.clientWidth) return;
+  if (!base.width || !stageEl.clientWidth) return;
   if (state.compare.viewScale == null) {
-    const fitScale = Math.min(stageEl.clientWidth / canvas.width, stageEl.clientHeight / canvas.height, 1) * 0.96;
+    const fitScale = Math.min(stageEl.clientWidth / base.width, stageEl.clientHeight / base.height, 1) * 0.96;
     state.compare.viewScale = fitScale > 0 ? fitScale : 1;
-    state.compare.viewPanX = (stageEl.clientWidth - canvas.width * state.compare.viewScale) / 2;
-    state.compare.viewPanY = (stageEl.clientHeight - canvas.height * state.compare.viewScale) / 2;
+    state.compare.viewPanX = (stageEl.clientWidth - base.width * state.compare.viewScale) / 2;
+    state.compare.viewPanY = (stageEl.clientHeight - base.height * state.compare.viewScale) / 2;
   }
-  canvas.style.transform = `translate(${state.compare.viewPanX}px, ${state.compare.viewPanY}px) scale(${state.compare.viewScale})`;
-  canvas.style.transformOrigin = "0 0";
+  $("compareLayers").style.transform =
+    `translate(${state.compare.viewPanX}px, ${state.compare.viewPanY}px) scale(${state.compare.viewScale})`;
   $("compareZoomLabel").textContent = Math.round(state.compare.viewScale * 100) + "%";
   updateProofResizeHandle();
 }
@@ -1960,6 +2017,18 @@ $("compareZoomOut").addEventListener("click", () => { state.compare.viewScale = 
 $("compareZoomFit").addEventListener("click", () => { state.compare.viewScale = null; applyCompareViewTransform(); });
 window.addEventListener("resize", () => { if (!$("compareOverlay").classList.contains("hidden") && state.compare.viewScale == null) applyCompareViewTransform(); });
 
+// screen coords (clientX/clientY) -> base-layer pixel coords. Everything the
+// mouse does to the proof goes through this, so there is exactly one place
+// that knows how the view transform is composed.
+function screenToBase(clientX, clientY) {
+  const r = $("compareStage").getBoundingClientRect();
+  const k = state.compare.viewScale || 1;
+  return {
+    x: (clientX - r.left - state.compare.viewPanX) / k,
+    y: (clientY - r.top - state.compare.viewPanY) / k
+  };
+}
+
 // A visible, draggable handle at the proof's bottom-right corner - an
 // explicit, unambiguous way to resize it by mouse (the top-left corner
 // stays put), alongside Ctrl+scroll and the DPI/Width fields.
@@ -1967,16 +2036,12 @@ function updateProofResizeHandle() {
   const handle = $("proofResizeHandle");
   const img = state.compare.jpegImg;
   if (!state.compare.positioning || !img) { handle.classList.add("hidden"); return; }
-  const canvas = $("compareCanvas");
-  const stageRect = $("compareStage").getBoundingClientRect();
-  const canvasRect = canvas.getBoundingClientRect();
-  const k = canvas.width ? canvasRect.width / canvas.width : 1; // canvas px -> screen px
-  const cornerCanvasX = state.compare.jpegOffsetX + img.naturalWidth * state.compare.jpegScale;
-  const cornerCanvasY = state.compare.jpegOffsetY + img.naturalHeight * state.compare.jpegScale;
-  const screenX = canvasRect.left + cornerCanvasX * k, screenY = canvasRect.top + cornerCanvasY * k;
+  const k = state.compare.viewScale || 1;
+  const cornerX = state.compare.jpegOffsetX + img.naturalWidth * state.compare.jpegScale;
+  const cornerY = state.compare.jpegOffsetY + img.naturalHeight * state.compare.jpegScale;
   handle.classList.remove("hidden");
-  handle.style.left = (screenX - stageRect.left) + "px";
-  handle.style.top = (screenY - stageRect.top) + "px";
+  handle.style.left = (state.compare.viewPanX + cornerX * k) + "px";
+  handle.style.top = (state.compare.viewPanY + cornerY * k) + "px";
 }
 
 let proofResizing = false;
@@ -1987,15 +2052,12 @@ $("proofResizeHandle").addEventListener("mousedown", (e) => {
 window.addEventListener("mousemove", (e) => {
   if (!proofResizing) return;
   const img = state.compare.jpegImg;
-  const canvas = $("compareCanvas");
-  const rect = canvas.getBoundingClientRect();
-  if (!img || !rect.width) return;
-  const k = canvas.width / rect.width;
+  if (!img) return;
   // new size = distance from the (fixed) top-left anchor to the cursor,
   // in the proof's own native pixels, keeping its aspect ratio
-  const canvasX = (e.clientX - rect.left) * k, canvasY = (e.clientY - rect.top) * k;
-  const wScale = (canvasX - state.compare.jpegOffsetX) / img.naturalWidth;
-  const hScale = (canvasY - state.compare.jpegOffsetY) / img.naturalHeight;
+  const b = screenToBase(e.clientX, e.clientY);
+  const wScale = (b.x - state.compare.jpegOffsetX) / img.naturalWidth;
+  const hScale = (b.y - state.compare.jpegOffsetY) / img.naturalHeight;
   const newScale = (wScale + hScale) / 2; // average the two axes so a slightly diagonal drag still scales uniformly
   if (newScale > 0.02) {
     state.compare.jpegScale = clamp(newScale, 0.02, 40);
@@ -2006,9 +2068,12 @@ window.addEventListener("mousemove", (e) => {
 window.addEventListener("mouseup", () => { proofResizing = false; });
 
 $("compareSlider").addEventListener("input", () => { state.compare.mode = "slider"; drawCompare(); });
-$("compareCanvas").addEventListener("click", () => {
+$("diffAmp").addEventListener("input", () => { updateCompareMode(); });
+
+$("compareStage").addEventListener("click", () => {
   if (state.compare.positioning) return; // a plain click while positioning is just the end of a drag
   if (compareViewMoved) { compareViewMoved = false; return; } // just finished panning the view, not a real click
+  if (state.compare.mode === "diff") return; // don't knock the operator out of difference view with a stray click
   state.compare.mode = "blink";
   state.compare.blinkShowJpeg = !state.compare.blinkShowJpeg;
   drawCompare();
@@ -2020,12 +2085,12 @@ $("compareCanvas").addEventListener("click", () => {
 // mousedown. A small movement threshold keeps a plain click (blink toggle)
 // working even though both start the same way.
 let compareViewDragging = false, compareViewMoved = false, compareViewLastX = 0, compareViewLastY = 0;
-$("compareCanvas").addEventListener("mousedown", (e) => {
+$("compareStage").addEventListener("mousedown", (e) => {
   if (state.compare.positioning) return; // the proof-drag listener below handles this case
   compareViewDragging = true;
   compareViewMoved = false;
   compareViewLastX = e.clientX; compareViewLastY = e.clientY;
-  $("compareCanvas").classList.add("panning");
+  $("compareStage").classList.add("panning");
 });
 window.addEventListener("mousemove", (e) => {
   if (!compareViewDragging) return;
@@ -2037,15 +2102,38 @@ window.addEventListener("mousemove", (e) => {
   compareViewLastX = e.clientX; compareViewLastY = e.clientY;
   applyCompareViewTransform();
 });
-window.addEventListener("mouseup", () => { compareViewDragging = false; $("compareCanvas").classList.remove("panning"); });
+window.addEventListener("mouseup", () => { compareViewDragging = false; $("compareStage").classList.remove("panning"); });
+
 window.addEventListener("keydown", (e) => {
-  if (e.code === "Space" && !$("compareOverlay").classList.contains("hidden")) {
+  if ($("compareOverlay").classList.contains("hidden")) return;
+  if (e.code === "Space") {
     e.preventDefault();
     state.compare.mode = "blink";
     state.compare.blinkShowJpeg = !state.compare.blinkShowJpeg;
     drawCompare();
+    return;
+  }
+  // Arrow keys: the whole point is sub-screen-pixel precision. One press is
+  // one *base* pixel however far the view is zoomed out, which is the nudge
+  // that used to mean retyping the Width field by 0.01mm at a time.
+  const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  if (!dir) return;
+  const tag = document.activeElement && document.activeElement.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return; // the dpi/width fields keep their own arrow behaviour
+  e.preventDefault();
+  const step = e.shiftKey ? 10 : 1;
+  if (state.compare.positioning && state.compare.jpegImg) {
+    state.compare.jpegOffsetX += dir[0] * step;
+    state.compare.jpegOffsetY += dir[1] * step;
+    drawCompare();
+  } else {
+    // not positioning - the same keys pan the view instead
+    state.compare.viewPanX -= dir[0] * step * 8;
+    state.compare.viewPanY -= dir[1] * step * 8;
+    applyCompareViewTransform();
   }
 });
+
 let autoBlinkTimer = null;
 function stopAutoBlink() {
   if (!autoBlinkTimer) return;
@@ -2065,21 +2153,35 @@ $("btnAutoBlink").addEventListener("click", () => {
   }, 600);
 });
 
+$("btnDiffMode").addEventListener("click", () => {
+  stopAutoBlink();
+  state.compare.mode = (state.compare.mode === "diff") ? "slider" : "diff";
+  drawCompare();
+});
+
 $("compareClose").addEventListener("click", () => {
   $("compareOverlay").classList.add("hidden");
   stopAutoBlink();
+  hideAlignStatus();
 });
 
 $("btnPositionProof").addEventListener("click", () => {
   state.compare.positioning = !state.compare.positioning;
   $("btnPositionProof").classList.toggle("active", state.compare.positioning);
-  $("compareCanvas").classList.toggle("positioning", state.compare.positioning);
+  $("compareStage").classList.toggle("positioning", state.compare.positioning);
+  $("compareHint").innerHTML = state.compare.positioning
+    ? "Drag to move the proof · <b>arrow keys</b> nudge 1px, <b>Shift</b>+arrow 10px · Ctrl+scroll to resize"
+    : "Press <b>Space</b> or click to blink · drag slider to blend";
   updateProofResizeHandle();
 });
+
 function recomputeProofScale() {
   const jobDpi = state.plates[0] && state.plates[0].dpi;
   const proofDpi = +$("proofDpi").value;
-  state.compare.jpegScale = (jobDpi && proofDpi > 0) ? jobDpi / proofDpi : 1;
+  // dpi is in real file pixels; the base layer may be a downsampled copy of
+  // the sheet, so the proof's scale on that layer has to be divided back down
+  const perBasePx = state.compare.baseScale || 1;
+  state.compare.jpegScale = (jobDpi && proofDpi > 0) ? (jobDpi / proofDpi) / perBasePx : 1;
   drawCompare();
   syncProofWidthField();
 }
@@ -2091,34 +2193,45 @@ $("proofDpi").addEventListener("input", recomputeProofScale);
 // TIFF's embedded resolution tag can be wrong or use an unexpected unit,
 // which no amount of DPI-field math can fix. Keeps whatever offset/position
 // is already set; only the scale changes.
-function currentProofWidthFileUnits() {
+function currentProofWidthBaseUnits() {
   const img = state.compare.jpegImg;
   return img ? img.naturalWidth * state.compare.jpegScale : 0;
 }
-function fileUnitsToDisplay(filePx) {
+// base-layer pixels -> the ruler unit on screen. baseScale converts the
+// (possibly downsampled) composite's pixels back to real file pixels first -
+// without it the Width field reads several times smaller than the real repeat
+// on any sheet big enough to have been capped at CANVAS_SAFE_DIM.
+function baseUnitsToDisplay(basePx) {
   const jobDpi = state.plates[0] && state.plates[0].dpi;
+  const filePx = basePx * (state.compare.baseScale || 1);
   if (!jobDpi) return filePx;
   const inches = filePx / jobDpi;
   return state.rulerUnit === "in" ? inches : inches * 25.4;
 }
-function displayToFileUnits(value) {
+function displayToBaseUnits(value) {
   const jobDpi = state.plates[0] && state.plates[0].dpi;
-  if (!jobDpi) return value;
+  const perBasePx = state.compare.baseScale || 1;
+  if (!jobDpi) return value / perBasePx;
   const inches = state.rulerUnit === "in" ? value : value / 25.4;
-  return inches * jobDpi;
+  return (inches * jobDpi) / perBasePx;
+}
+function fmtLen(basePx) {
+  const v = baseUnitsToDisplay(basePx);
+  const unit = (state.plates[0] && state.plates[0].dpi) ? state.rulerUnit : "px";
+  return (Math.round(v * 100) / 100) + " " + unit;
 }
 function syncProofWidthField() {
   $("proofWidthUnit").textContent = state.rulerUnit;
-  const w = fileUnitsToDisplay(currentProofWidthFileUnits());
+  const w = baseUnitsToDisplay(currentProofWidthBaseUnits());
   if (document.activeElement !== $("proofWidthField")) {
     $("proofWidthField").value = w ? (Math.round(w * 100) / 100) : "";
   }
 }
 $("proofWidthField").addEventListener("input", () => {
   const img = state.compare.jpegImg;
-  const widthFilePx = displayToFileUnits(+$("proofWidthField").value);
-  if (!img || !(widthFilePx > 0)) return;
-  state.compare.jpegScale = widthFilePx / img.naturalWidth;
+  const widthBasePx = displayToBaseUnits(+$("proofWidthField").value);
+  if (!img || !(widthBasePx > 0)) return;
+  state.compare.jpegScale = widthBasePx / img.naturalWidth;
   drawCompare();
 });
 
@@ -2134,44 +2247,41 @@ $("btnResetProofPosition").addEventListener("click", () => {
 // Position Proof can nudge/scale it further from there).
 $("btnFitProof").addEventListener("click", () => {
   const img = state.compare.jpegImg;
-  const canvas = $("compareCanvas");
-  if (!img || !canvas.width) return;
-  const fitScale = Math.min(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
+  const base = $("compareBase");
+  if (!img || !base.width) return;
+  const fitScale = Math.min(base.width / img.naturalWidth, base.height / img.naturalHeight);
   state.compare.jpegScale = fitScale;
-  state.compare.jpegOffsetX = (canvas.width - img.naturalWidth * fitScale) / 2;
-  state.compare.jpegOffsetY = (canvas.height - img.naturalHeight * fitScale) / 2;
+  state.compare.jpegOffsetX = (base.width - img.naturalWidth * fitScale) / 2;
+  state.compare.jpegOffsetY = (base.height - img.naturalHeight * fitScale) / 2;
   drawCompare();
   syncProofWidthField();
 });
 
 let proofDragging = false, proofLastX = 0, proofLastY = 0;
-$("compareCanvas").addEventListener("mousedown", (e) => {
+$("compareStage").addEventListener("mousedown", (e) => {
   if (!state.compare.positioning) return;
   proofDragging = true;
   proofLastX = e.clientX; proofLastY = e.clientY;
 });
 window.addEventListener("mousemove", (e) => {
   if (!proofDragging) return;
-  const dx = e.clientX - proofLastX, dy = e.clientY - proofLastY;
-  // the comparison canvas is shown scaled to fit the window (max-width/height:100%),
-  // so convert screen-pixel drag distance into the canvas's own pixel units
-  const canvas = $("compareCanvas");
-  const rect = canvas.getBoundingClientRect();
-  const k = rect.width ? canvas.width / rect.width : 1;
-  state.compare.jpegOffsetX += dx * k;
-  state.compare.jpegOffsetY += dy * k;
+  // screen-pixel drag distance -> base-layer pixels (the view is scaled)
+  const k = state.compare.viewScale || 1;
+  state.compare.jpegOffsetX += (e.clientX - proofLastX) / k;
+  state.compare.jpegOffsetY += (e.clientY - proofLastY) / k;
   proofLastX = e.clientX; proofLastY = e.clientY;
-  drawCompare();
+  updateProofTransform();
+  updateProofResizeHandle();
 });
 window.addEventListener("mouseup", () => { proofDragging = false; });
-$("compareCanvas").addEventListener("wheel", (e) => {
+
+$("compareStage").addEventListener("wheel", (e) => {
   if (!state.compare.positioning) {
     // not positioning the proof - the wheel zooms/pans the *view* instead,
     // same ctrlKey convention as everywhere else (pinch/Ctrl+wheel = zoom,
     // anything else = pan), anchored on the cursor like the main viewer
     if (compareViewDragging) return;
     e.preventDefault();
-    const canvas = $("compareCanvas");
     if (!e.ctrlKey) {
       state.compare.viewPanX -= e.deltaX;
       state.compare.viewPanY -= e.deltaY;
@@ -2197,12 +2307,11 @@ $("compareCanvas").addEventListener("wheel", (e) => {
     // plain two-finger scroll nudges the proof's position instead of its
     // size - same ctrlKey convention as the main canvas (pinch/Ctrl+wheel
     // = resize, anything else = move)
-    const canvas = $("compareCanvas");
-    const rect = canvas.getBoundingClientRect();
-    const k = rect.width ? canvas.width / rect.width : 1;
-    state.compare.jpegOffsetX -= e.deltaX * k;
-    state.compare.jpegOffsetY -= e.deltaY * k;
-    drawCompare();
+    const k = state.compare.viewScale || 1;
+    state.compare.jpegOffsetX -= e.deltaX / k;
+    state.compare.jpegOffsetY -= e.deltaY / k;
+    updateProofTransform();
+    updateProofResizeHandle();
     return;
   }
   const factor = e.deltaY < 0 ? 1.05 : 1 / 1.05;
@@ -2210,3 +2319,406 @@ $("compareCanvas").addEventListener("wheel", (e) => {
   drawCompare();
   syncProofWidthField();
 }, { passive: false });
+
+/* ============================================================
+   Auto Align
+   ------------------------------------------------------------
+   Dropping a single-up proof onto a 96-up step-and-repeat sheet by hand is
+   the slowest part of a check. Two facts make it automatic:
+     - the sheet is periodic, and
+     - the proof is one period of it.
+   So: autocorrelate the sheet's row/column brightness profiles to recover
+   the repeat pitch (the gaps between repeats make that a very strong
+   signal); pitch / proof pixel size gives the scale with no dpi guess at
+   all; and because the period is known, the only unknown left is phase,
+   which one normalised-cross-correlation sweep of a single pitch window
+   settles. Three passes, each ~4x finer than the last, land it to about a
+   pixel. All of it runs on downsampled grayscale, so a whole align is a
+   few hundred milliseconds even on a large sheet.
+   ============================================================ */
+
+// Luminance of a region of a source (canvas or image), resampled to dw x dh.
+// White-filled first: proofs and plates can carry alpha, and out-of-bounds
+// source rectangles clip, both of which should read as unprinted stock.
+function grayFromSource(src, sx, sy, sw, sh, dw, dh) {
+  // Reducing a sheet-sized canvas to a thumbnail in one drawImage is both
+  // slow and soft in Chromium. Halving repeatedly first costs about a third
+  // extra pixels in total but runs far quicker, and keeps more of the detail
+  // the correlation actually works off.
+  let cur = src, cx = sx, cy = sy, cw = sw, ch = sh;
+  while (cw >= dw * 4 && ch >= dh * 4) {
+    const hw = Math.max(dw, Math.round(cw / 2)), hh = Math.max(dh, Math.round(ch / 2));
+    const half = document.createElement("canvas");
+    half.width = hw; half.height = hh;
+    const hc = half.getContext("2d");
+    hc.imageSmoothingEnabled = true;
+    hc.fillStyle = "#fff"; hc.fillRect(0, 0, hw, hh);
+    hc.drawImage(cur, cx, cy, cw, ch, 0, 0, hw, hh);
+    cur = half; cx = 0; cy = 0; cw = hw; ch = hh;
+  }
+  const tmp = document.createElement("canvas");
+  tmp.width = dw; tmp.height = dh;
+  const c = tmp.getContext("2d", { willReadFrequently: true });
+  c.imageSmoothingEnabled = true;
+  c.imageSmoothingQuality = "high";
+  c.fillStyle = "#fff"; c.fillRect(0, 0, dw, dh);
+  c.drawImage(cur, cx, cy, cw, ch, 0, 0, dw, dh);
+  const d = c.getImageData(0, 0, dw, dh).data;
+  const g = new Float32Array(dw * dh);
+  for (let i = 0, p = 0; i < g.length; i++, p += 4) g[i] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+  return g;
+}
+
+// Box-average a grayscale buffer down to dw x dh. The coarse sweep below
+// needs the sheet at a different resolution for every candidate scale;
+// doing that in JS off one reference buffer is far cheaper than asking the
+// canvas to re-downsample a sheet-sized bitmap a dozen times over.
+function downsampleGray(g, w, h, dw, dh) {
+  if (dw >= w && dh >= h) return g;
+  const out = new Float32Array(dw * dh);
+  const fx = w / dw, fy = h / dh;
+  for (let y = 0; y < dh; y++) {
+    const y0 = Math.floor(y * fy), y1 = Math.max(y0 + 1, Math.floor((y + 1) * fy));
+    for (let x = 0; x < dw; x++) {
+      const x0 = Math.floor(x * fx), x1 = Math.max(x0 + 1, Math.floor((x + 1) * fx));
+      let sum = 0, n = 0;
+      for (let yy = y0; yy < y1 && yy < h; yy++) {
+        const row = yy * w;
+        for (let xx = x0; xx < x1 && xx < w; xx++) { sum += g[row + xx]; n++; }
+      }
+      out[y * dw + x] = n ? sum / n : 0;
+    }
+  }
+  return out;
+}
+
+// Mean brightness per column (horizontal=true) or per row.
+function axisProfile(g, w, h, horizontal) {
+  const n = horizontal ? w : h, m = horizontal ? h : w;
+  const p = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let s = 0;
+    if (horizontal) { for (let j = 0; j < m; j++) s += g[j * w + i]; }
+    else { for (let j = 0; j < m; j++) s += g[i * w + j]; }
+    p[i] = s / m;
+  }
+  return p;
+}
+
+// Repeat pitch, from the profile's normalised autocorrelation.
+//
+// Two traps here. First, a periodic signal correlates just as well at 2x,
+// 3x, 4x the period, so the global peak is often a harmonic - and taking it
+// would report four repeats as one and quarter the proof. Second, a real
+// pitch is almost never a whole number of pixels, so the fundamental lag
+// accumulates rounding drift across the sheet and can actually score WORSE
+// than a high harmonic. Both are handled the same way: find the strongest
+// peak wherever it lands, then divide it down to the smallest sub-multiple
+// that still correlates. The division also recovers the fractional part -
+// a harmonic at lag 465 over four repeats gives 116.25, which no integer
+// lag could have expressed.
+function detectPitch(prof) {
+  const n = prof.length;
+  if (n < 48) return null;
+  let mean = 0;
+  for (let i = 0; i < n; i++) mean += prof[i];
+  mean /= n;
+  const a = new Float32Array(n);
+  let energy = 0;
+  for (let i = 0; i < n; i++) { a[i] = prof[i] - mean; energy += a[i] * a[i]; }
+  if (energy <= 0) return null;
+
+  // more than ~24 repeats across a sheet is not a step-and-repeat, it is
+  // texture (halftone, a barcode, a row of body text) - excluding it is what
+  // keeps a single-up job from being handed a meaningless "pitch", and a
+  // meaningless pitch is expensive as well as wrong: it seeds a scale at
+  // which the proof is a speck, and a speck has to be hunted for across the
+  // entire sheet.
+  const minLag = Math.max(12, Math.round(n / 24));
+  const maxLag = Math.round(n * 0.45);
+  if (maxLag <= minLag) return null;
+  const scoreAt = (lag) => {
+    let num = 0, ea = 0, eb = 0;
+    for (let i = 0; i + lag < n; i++) {
+      const x = a[i], y = a[i + lag];
+      num += x * y; ea += x * x; eb += y * y;
+    }
+    const den = Math.sqrt(ea * eb);
+    return den > 0 ? num / den : 0;
+  };
+  const scores = new Float32Array(maxLag + 2);
+  let bestLag = 0, bestScore = 0;
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    const sc = scoreAt(lag);
+    scores[lag] = sc;
+    if (sc > bestScore) { bestScore = sc; bestLag = lag; }
+  }
+  if (bestScore < 0.55 || !bestLag) return null; // nothing convincingly periodic
+
+  // divide the winning peak down to its fundamental
+  let pitch = bestLag;
+  for (let d = Math.floor(bestLag / minLag); d >= 2; d--) {
+    const cand = bestLag / d;
+    const l = Math.round(cand);
+    if (l < minLag) continue;
+    if (scores[l] >= bestScore * 0.75) { pitch = cand; break; }
+  }
+  return pitch;
+}
+
+// Best normalised-cross-correlation placement of patch p (pw x ph) inside
+// g (gw x gh), over offsets in [x0,x1] x [y0,y1]. `stride` samples the patch
+// sparsely - at a few pixels apart it costs nothing in accuracy on print
+// artwork and keeps the inner loop small enough to stay interactive.
+function nccBest(g, gw, gh, p, pw, ph, x0, y0, x1, y1, stride) {
+  x0 = Math.max(0, Math.round(x0)); y0 = Math.max(0, Math.round(y0));
+  x1 = Math.min(gw - pw, Math.round(x1)); y1 = Math.min(gh - ph, Math.round(y1));
+  if (pw < 2 || ph < 2 || x1 < x0 || y1 < y0) return null;
+
+  // patch statistics are fixed across every offset, so they are done once
+  let pSum = 0, count = 0;
+  for (let y = 0; y < ph; y += stride) for (let x = 0; x < pw; x += stride) { pSum += p[y * pw + x]; count++; }
+  const pMean = pSum / count;
+  let pVar = 0;
+  for (let y = 0; y < ph; y += stride) for (let x = 0; x < pw; x += stride) { const d = p[y * pw + x] - pMean; pVar += d * d; }
+  if (!(pVar > 0)) return null; // a flat patch correlates with everything equally - no information
+  const pNorm = Math.sqrt(pVar);
+
+  let best = null;
+  for (let oy = y0; oy <= y1; oy++) {
+    for (let ox = x0; ox <= x1; ox++) {
+      let sB = 0, sBB = 0, sPB = 0;
+      for (let y = 0; y < ph; y += stride) {
+        const gi = (oy + y) * gw + ox, pi = y * pw;
+        for (let x = 0; x < pw; x += stride) {
+          const b = g[gi + x];
+          sB += b; sBB += b * b;
+          sPB += (p[pi + x] - pMean) * b; // sum of (p-pMean) over the sample is 0, so b needs no centring here
+        }
+      }
+      const bVar = sBB - (sB * sB) / count;
+      if (!(bVar > 0)) continue;
+      const score = sPB / (pNorm * Math.sqrt(bVar));
+      if (!best || score > best.score) best = { x: ox, y: oy, score };
+    }
+  }
+  return best;
+}
+
+// One refinement pass: re-correlate at a finer resolution, over a few pixels
+// of offset and a fraction of a percent of scale, using only the crop of the
+// sheet the proof actually covers. The crop is read off the base layer ONCE
+// for the whole pass - pulling it again for every scale step was most of the
+// cost on a big sheet, since that read scales with the sheet, not the window.
+function refineAlign(base, proofSrc, proofW, proofH, scale, offX, offY, levelProofLong, searchPx, scaleSteps, strideMax) {
+  const sheetProofLong = Math.max(proofW, proofH) * scale;
+  if (!(sheetProofLong > 0)) return null;
+  const L = Math.min(levelProofLong / sheetProofLong, 1); // never resample past the base layer's own 1:1
+  const maxSf = Math.max.apply(null, scaleSteps);
+  const margin = searchPx / L; // the search window, expressed back in base pixels
+  const sx = offX - margin, sy = offY - margin;
+  const sw = proofW * scale * maxSf + 2 * margin, sh = proofH * scale * maxSf + 2 * margin;
+  const gw = Math.max(4, Math.round(sw * L)), gh = Math.max(4, Math.round(sh * L));
+  const g = grayFromSource(base, sx, sy, sw, sh, gw, gh);
+
+  let best = null;
+  for (const sf of scaleSteps) {
+    const sc = scale * sf;
+    const pw = Math.round(proofW * sc * L), ph = Math.round(proofH * sc * L);
+    if (pw < 8 || ph < 8 || pw >= gw || ph >= gh) continue;
+    const p = grayFromSource(proofSrc, 0, 0, proofSrc.width || proofSrc.naturalWidth, proofSrc.height || proofSrc.naturalHeight, pw, ph);
+    // sample about the same number of patch pixels whatever the patch size:
+    // a small repeat keeps every pixel (it has none to spare), a large one
+    // would otherwise be paying for redundancy it cannot use
+    const stride = clamp(Math.round(Math.sqrt((pw * ph) / 20000)), 1, strideMax);
+    const r = nccBest(g, gw, gh, p, pw, ph, 0, 0, gw - pw, gh - ph, stride);
+    if (r && (!best || r.score > best.score)) best = { score: r.score, scale: sc, x: sx + r.x / L, y: sy + r.y / L };
+  }
+  return best;
+}
+
+let alignStatusTimer = null;
+function showAlignStatus(text, hideAfterMs) {
+  const el = $("autoAlignStatus");
+  el.textContent = text;
+  el.classList.remove("hidden");
+  if (alignStatusTimer) clearTimeout(alignStatusTimer);
+  alignStatusTimer = hideAfterMs ? setTimeout(() => el.classList.add("hidden"), hideAfterMs) : null;
+}
+function hideAlignStatus() {
+  if (alignStatusTimer) clearTimeout(alignStatusTimer);
+  alignStatusTimer = null;
+  $("autoAlignStatus").classList.add("hidden");
+}
+
+// Lets the status line actually repaint between passes - the correlation
+// loops below block the main thread solid while they run.
+function yieldUI() { return new Promise((r) => setTimeout(r, 0)); }
+
+async function autoAlignProof() {
+  const img = state.compare.jpegImg, base = $("compareBase");
+  if (!img || !base.width) return;
+  $("btnAutoAlign").disabled = true;
+  showAlignStatus("Finding the repeat…");
+  await yieldUI();
+  const t0 = performance.now();
+  try {
+    // Everything below resamples the proof over and over at different
+    // sizes. Doing that from a full-resolution press proof (often 5-20
+    // megapixels) is pure waste when no pass ever asks for more than ~1400
+    // px on the long edge, so one reduced copy is made up front and used as
+    // the source throughout.
+    const PROOF_WORK_LONG = 1600;
+    const pf = Math.min(PROOF_WORK_LONG / Math.max(img.naturalWidth, img.naturalHeight), 1);
+    const proofSrc = document.createElement("canvas");
+    proofSrc.width = Math.max(1, Math.round(img.naturalWidth * pf));
+    proofSrc.height = Math.max(1, Math.round(img.naturalHeight * pf));
+    proofSrc.getContext("2d").drawImage(img, 0, 0, proofSrc.width, proofSrc.height);
+    const iw = img.naturalWidth, ih = img.naturalHeight; // scale is always expressed against the TRUE proof size
+
+    // ---- 1. repeat pitch of the sheet -------------------------------
+    const refW = Math.min(1400, base.width);
+    const Lref = refW / base.width;                   // base px -> reference-buffer px
+    const refH = Math.max(1, Math.round(base.height * Lref));
+    const gRef = grayFromSource(base, 0, 0, base.width, base.height, refW, refH);
+    const lagX = detectPitch(axisProfile(gRef, refW, refH, true));
+    const lagY = detectPitch(axisProfile(gRef, refW, refH, false));
+    let pitchX = lagX ? lagX / Lref : null;           // back into base px
+    let pitchY = lagY ? lagY / Lref : null;
+    const hasPitch = !!(pitchX || pitchY);
+
+    // ---- 2. scale candidates ----------------------------------------
+    // pitch is the most trustworthy (it needs no metadata at all); the
+    // current dpi-derived scale is kept as a fallback for a single-up job.
+    // Which seed wins is remembered, because a pitch that does not go on to
+    // produce the winning match is a pitch we should not be reporting or
+    // snapping to.
+    const seeds = [];
+    if (pitchX) seeds.push({ v: pitchX / iw, fromPitch: true });
+    if (pitchY) seeds.push({ v: pitchY / ih, fromPitch: true });
+    seeds.push({ v: state.compare.jpegScale, fromPitch: false });
+    // a single-up TIFF has no pitch to find, and its proof is a shot of the
+    // whole plate - so "as large as the sheet" is the right guess there, and
+    // it is the one case the dpi fields cannot rescue on their own
+    const fit = Math.min(base.width / iw, base.height / ih);
+    if (fit > 0) seeds.push({ v: fit, fromPitch: false });
+    const scales = [];
+    // a proof usually carries a little bleed or trim beyond the repeat, so
+    // the pitch-derived scale is close but rarely exact - bracket it
+    for (const seed of seeds) {
+      if (!(seed.v > 0)) continue;
+      for (const f of seed.fromPitch ? [1, 0.94, 0.97, 1.03, 1.06] : [1, 0.9, 0.95, 1.05, 1.1]) {
+        const sc = seed.v * f;
+        if (!scales.some((e) => Math.abs(e.v - sc) / sc < 0.005)) scales.push({ v: sc, fromPitch: seed.fromPitch });
+      }
+    }
+    if (!scales.length) { showAlignStatus("Auto Align needs a proof with a usable size", 4000); return; }
+
+    // ---- 3. coarse sweep --------------------------------------------
+    // Every candidate is resampled so the proof patch is the SAME small size
+    // (COARSE_PATCH px on its long edge). That bounds the work per candidate
+    // instead of letting a wildly-too-large dpi guess cost hundreds of times
+    // more than a good one, and it makes the scores comparable across
+    // candidates, since they are all computed on the same amount of detail.
+    showAlignStatus("Matching the proof…");
+    await yieldUI();
+    // Every candidate gets the same hard work budget. A periodic axis only
+    // ever needs one period searched; an axis with no pitch needs the whole
+    // sheet, and that is the case that will run away if it is left alone -
+    // one bad candidate scale turns the proof into a speck that then has to
+    // be hunted across millions of offsets. Resolution is traded down until
+    // the candidate fits the budget, which is the right trade: the coarse
+    // pass only has to pick the winner, the refine passes decide where.
+    const COARSE_PATCH = 64;    // px on the proof's long edge
+    const MAX_OFFSETS = 20000;  // candidate positions per scale
+    const COARSE_BUDGET = 6e6;  // offsets x sampled patch pixels
+    let best = null;
+    for (const cand of scales) {
+      const sc = cand.v;
+      const proofLongBase = Math.max(iw, ih) * sc;
+      if (!(proofLongBase > 0)) continue;
+      const winW = pitchX || base.width, winH = pitchY || base.height;
+      const L0 = Math.min(
+        COARSE_PATCH / proofLongBase,
+        Math.sqrt(MAX_OFFSETS / Math.max(1, winW * winH)),
+        Lref
+      );
+      const gw0 = Math.max(16, Math.round(base.width * L0)), gh0 = Math.max(16, Math.round(base.height * L0));
+      const pw = Math.round(iw * sc * L0), ph = Math.round(ih * sc * L0);
+      if (pw < 8 || ph < 8 || pw > gw0 || ph > gh0) continue; // not a plausible size for this sheet
+      const g0 = downsampleGray(gRef, refW, refH, gw0, gh0);
+      const p = grayFromSource(proofSrc, 0, 0, proofSrc.width, proofSrc.height, pw, ph);
+      let x0 = 0, y0 = 0, x1 = gw0 - pw, y1 = gh0 - ph;
+      // a periodic axis: one period anywhere contains the answer, so sweep a
+      // single window near the middle and fold the result onto the repeat
+      // the operator is actually looking at afterwards
+      if (pitchX) { const px = pitchX * L0; x0 = Math.max(0, (gw0 - pw) / 2 - px / 2); x1 = x0 + px; }
+      if (pitchY) { const py = pitchY * L0; y0 = Math.max(0, (gh0 - ph) / 2 - py / 2); y1 = y0 + py; }
+      const offsets = Math.max(1, (Math.min(gw0 - pw, x1) - x0 + 1) * (Math.min(gh0 - ph, y1) - y0 + 1));
+      let coarseStride = 1;
+      while (coarseStride < 4 && offsets * (pw * ph) / (coarseStride * coarseStride) > COARSE_BUDGET) coarseStride++;
+      const r = nccBest(g0, gw0, gh0, p, pw, ph, x0, y0, x1, y1, coarseStride);
+      if (r && (!best || r.score > best.score)) best = { score: r.score, scale: sc, x: r.x / L0, y: r.y / L0, fromPitch: cand.fromPitch };
+    }
+    if (!best) { showAlignStatus("Auto Align couldn't find a match - position it by hand", 5000); return; }
+
+    // A pitch the proof didn't actually match at is a pitch we found in
+    // texture, not in a step-and-repeat. Drop it rather than snap the proof
+    // onto a grid that isn't there, or quote the operator a repeat size that
+    // doesn't exist.
+    const pitchConfirmed = best.fromPitch && best.score >= 0.5;
+    if (!pitchConfirmed) { pitchX = null; pitchY = null; }
+    state.compare.pitch = pitchConfirmed ? { x: pitchX, y: pitchY } : null;
+
+    // ---- 4. refinement, each pass finer in both position and scale ---
+    // the coarse pass only resolved scale to its bracket spacing (3-6%) and
+    // position to one coarse pixel, so each pass searches a window sized to
+    // the previous pass's uncertainty, never more.
+    showAlignStatus("Refining…");
+    await yieldUI();
+    best = refineAlign(base, proofSrc, iw, ih, best.scale, best.x, best.y, 260, 9, [1, 0.97, 0.98, 0.99, 1.01, 1.02, 1.03], 4) || best;
+    await yieldUI();
+    best = refineAlign(base, proofSrc, iw, ih, best.scale, best.x, best.y, 700, 6, [1, 0.994, 0.997, 1.003, 1.006], 4) || best;
+    await yieldUI();
+    best = refineAlign(base, proofSrc, iw, ih, best.scale, best.x, best.y, 1400, 4, [1, 0.999, 0.9995, 1.0005, 1.001], 4) || best;
+
+    // ---- 5. put it on the repeat the operator is looking at ----------
+    // only ever by whole multiples of the pitch: a partial shift would undo
+    // the alignment that pass 4 just spent its time on.
+    const stage = $("compareStage");
+    if (pitchConfirmed && stage.clientWidth > 0 && stage.clientHeight > 0) {
+      const k = state.compare.viewScale || 1;
+      const cx = (stage.clientWidth / 2 - state.compare.viewPanX) / k;
+      const cy = (stage.clientHeight / 2 - state.compare.viewPanY) / k;
+      const fold = (v, size, centre, pitch, limit) => {
+        if (!pitch) return v;
+        let out = v + Math.round((centre - (v + size / 2)) / pitch) * pitch;
+        while (out + size / 2 < 0) out += pitch;              // never park it off the sheet
+        while (out + size / 2 > limit) out -= pitch;
+        return out;
+      };
+      best.x = fold(best.x, iw * best.scale, cx, pitchX, base.width);
+      best.y = fold(best.y, ih * best.scale, cy, pitchY, base.height);
+    }
+
+    state.compare.jpegScale = best.scale;
+    state.compare.jpegOffsetX = best.x;
+    state.compare.jpegOffsetY = best.y;
+    // a slider sitting at 0 would show nothing but the composite, making a
+    // successful align look like it did nothing
+    if (state.compare.mode === "slider" && +$("compareSlider").value === 0) $("compareSlider").value = 50;
+    drawCompare();
+    syncProofWidthField();
+
+    const ms = Math.round(performance.now() - t0);
+    const pct = Math.round(best.score * 100);
+    const repeat = pitchConfirmed
+      ? " · repeat " + fmtLen(pitchX || 0) + (pitchY ? " × " + fmtLen(pitchY) : "")
+      : " · no repeat found (treated as single-up)";
+    const warn = best.score < 0.5 ? " — LOW CONFIDENCE, check it by eye" : "";
+    showAlignStatus("Aligned · match " + pct + "%" + repeat + " · " + ms + " ms" + warn, warn ? 12000 : 6000);
+  } finally {
+    $("btnAutoAlign").disabled = false;
+  }
+}
+$("btnAutoAlign").addEventListener("click", autoAlignProof);
