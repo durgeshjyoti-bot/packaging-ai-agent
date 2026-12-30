@@ -20,7 +20,8 @@ const state = {
     jpegOffsetX: 0, jpegOffsetY: 0, jpegScale: 1, positioning: false,
     viewScale: null, viewPanX: 0, viewPanY: 0,
     baseScale: 1, // real file pixels per compare-base pixel (the sheet is capped at CANVAS_SAFE_DIM)
-    pitch: null   // {x,y} step-and-repeat pitch in base px, found by Auto Align
+    pitch: null,  // {x,y} step-and-repeat pitch in base px, found by Auto Align
+    proofRotation: 0 // 0|90|180|270 - proofs are routinely shot landscape against a portrait plate
   },
   fallbackIdx: 0,
   mirrored: false,
@@ -1877,10 +1878,12 @@ function openCompareWithBytes(bytes) {
     state.compare.viewScale = null; // re-fit the view itself to the window on a fresh open
     state.compare.mode = "slider";
     state.compare.pitch = null;     // repeat pitch of the sheet, filled in by Auto Align
+    state.compare.proofRotation = 0;
     $("compareOverlay").classList.remove("hidden");
     $("compareSlider").value = 0;
     rebuildCompareBase(); // the sheet is rasterised ONCE here, never per drag frame
     drawProofLayer();
+    updateRotateProofLabel();
     recomputeProofScale();
   };
   img.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
@@ -1942,14 +1945,52 @@ function rebuildCompareBase() {
   applyCompareViewTransform();
 }
 
+// A proof is very often shot or exported at 90 degrees to the plate - a
+// landscape photo of a portrait sheet is the normal case here, not the
+// exception. Rotation is baked into the proof layer's own bitmap rather than
+// added to its CSS transform, so every piece of position/scale maths below
+// keeps working on a plain axis-aligned rectangle.
+function proofDims() {
+  const img = state.compare.jpegImg;
+  if (!img) return { w: 0, h: 0 };
+  const r = state.compare.proofRotation || 0;
+  return (r === 90 || r === 270)
+    ? { w: img.naturalHeight, h: img.naturalWidth }
+    : { w: img.naturalWidth, h: img.naturalHeight };
+}
+
+function drawRotated(ctx, img, rot, w, h) {
+  const swap = (rot === 90 || rot === 270);
+  ctx.save();
+  if (rot === 90) { ctx.translate(w, 0); ctx.rotate(Math.PI / 2); }
+  else if (rot === 180) { ctx.translate(w, h); ctx.rotate(Math.PI); }
+  else if (rot === 270) { ctx.translate(0, h); ctx.rotate(-Math.PI / 2); }
+  ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight, 0, 0, swap ? h : w, swap ? w : h);
+  ctx.restore();
+}
+
 // The proof is rasterised once at its own native pixel size; where it sits
 // and how big it is are pure CSS transform (see updateProofTransform).
 function drawProofLayer() {
   const img = state.compare.jpegImg;
   const c = $("compareProof");
   if (!img) { c.width = 0; c.height = 0; return; }
-  c.width = img.naturalWidth; c.height = img.naturalHeight;
-  c.getContext("2d").drawImage(img, 0, 0);
+  const d = proofDims();
+  c.width = d.w; c.height = d.h;
+  drawRotated(c.getContext("2d"), img, state.compare.proofRotation || 0, d.w, d.h);
+}
+
+// A reduced, rotated copy of the proof - what Auto Align correlates against.
+function rotatedProofCanvas(img, rot, maxLong) {
+  const swap = (rot === 90 || rot === 270);
+  const w0 = swap ? img.naturalHeight : img.naturalWidth;
+  const h0 = swap ? img.naturalWidth : img.naturalHeight;
+  const f = Math.min(maxLong / Math.max(w0, h0), 1);
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w0 * f));
+  c.height = Math.max(1, Math.round(h0 * f));
+  drawRotated(c.getContext("2d"), img, rot, c.width, c.height);
+  return c;
 }
 
 // The hot path during a drag - one style write, no raster work.
@@ -2037,8 +2078,9 @@ function updateProofResizeHandle() {
   const img = state.compare.jpegImg;
   if (!state.compare.positioning || !img) { handle.classList.add("hidden"); return; }
   const k = state.compare.viewScale || 1;
-  const cornerX = state.compare.jpegOffsetX + img.naturalWidth * state.compare.jpegScale;
-  const cornerY = state.compare.jpegOffsetY + img.naturalHeight * state.compare.jpegScale;
+  const d = proofDims();
+  const cornerX = state.compare.jpegOffsetX + d.w * state.compare.jpegScale;
+  const cornerY = state.compare.jpegOffsetY + d.h * state.compare.jpegScale;
   handle.classList.remove("hidden");
   handle.style.left = (state.compare.viewPanX + cornerX * k) + "px";
   handle.style.top = (state.compare.viewPanY + cornerY * k) + "px";
@@ -2056,8 +2098,9 @@ window.addEventListener("mousemove", (e) => {
   // new size = distance from the (fixed) top-left anchor to the cursor,
   // in the proof's own native pixels, keeping its aspect ratio
   const b = screenToBase(e.clientX, e.clientY);
-  const wScale = (b.x - state.compare.jpegOffsetX) / img.naturalWidth;
-  const hScale = (b.y - state.compare.jpegOffsetY) / img.naturalHeight;
+  const d = proofDims();
+  const wScale = (b.x - state.compare.jpegOffsetX) / d.w;
+  const hScale = (b.y - state.compare.jpegOffsetY) / d.h;
   const newScale = (wScale + hScale) / 2; // average the two axes so a slightly diagonal drag still scales uniformly
   if (newScale > 0.02) {
     state.compare.jpegScale = clamp(newScale, 0.02, 40);
@@ -2194,8 +2237,7 @@ $("proofDpi").addEventListener("input", recomputeProofScale);
 // which no amount of DPI-field math can fix. Keeps whatever offset/position
 // is already set; only the scale changes.
 function currentProofWidthBaseUnits() {
-  const img = state.compare.jpegImg;
-  return img ? img.naturalWidth * state.compare.jpegScale : 0;
+  return proofDims().w * state.compare.jpegScale;
 }
 // base-layer pixels -> the ruler unit on screen. baseScale converts the
 // (possibly downsampled) composite's pixels back to real file pixels first -
@@ -2228,17 +2270,42 @@ function syncProofWidthField() {
   }
 }
 $("proofWidthField").addEventListener("input", () => {
-  const img = state.compare.jpegImg;
+  const d = proofDims();
   const widthBasePx = displayToBaseUnits(+$("proofWidthField").value);
-  if (!img || !(widthBasePx > 0)) return;
-  state.compare.jpegScale = widthBasePx / img.naturalWidth;
+  if (!d.w || !(widthBasePx > 0)) return;
+  state.compare.jpegScale = widthBasePx / d.w;
   drawCompare();
 });
 
 $("btnResetProofPosition").addEventListener("click", () => {
   state.compare.jpegOffsetX = 0; state.compare.jpegOffsetY = 0;
+  state.compare.proofRotation = 0;
+  drawProofLayer();
   recomputeProofScale();
 });
+
+// Manual quarter-turns, for when the operator would rather set it than let
+// Auto Align find it. Rotates about the proof's own centre so it doesn't
+// jump out from under the repeat it was already sitting on.
+$("btnRotateProof").addEventListener("click", () => {
+  if (!state.compare.jpegImg) return;
+  const before = proofDims(), sc = state.compare.jpegScale;
+  const cx = state.compare.jpegOffsetX + before.w * sc / 2;
+  const cy = state.compare.jpegOffsetY + before.h * sc / 2;
+  state.compare.proofRotation = ((state.compare.proofRotation || 0) + 90) % 360;
+  drawProofLayer();
+  const after = proofDims();
+  state.compare.jpegOffsetX = cx - after.w * sc / 2;
+  state.compare.jpegOffsetY = cy - after.h * sc / 2;
+  updateRotateProofLabel();
+  drawCompare();
+  syncProofWidthField();
+});
+function updateRotateProofLabel() {
+  const r = state.compare.proofRotation || 0;
+  $("btnRotateProof").textContent = r ? "⟳ " + r + "°" : "⟳ Rotate";
+  $("btnRotateProof").classList.toggle("active", r !== 0);
+}
 
 // DPI-based scaling needs a correct dpi on both sides - when that's not
 // available/trustworthy, this is a simple fallback that just scales the
@@ -2249,10 +2316,11 @@ $("btnFitProof").addEventListener("click", () => {
   const img = state.compare.jpegImg;
   const base = $("compareBase");
   if (!img || !base.width) return;
-  const fitScale = Math.min(base.width / img.naturalWidth, base.height / img.naturalHeight);
+  const d = proofDims();
+  const fitScale = Math.min(base.width / d.w, base.height / d.h);
   state.compare.jpegScale = fitScale;
-  state.compare.jpegOffsetX = (base.width - img.naturalWidth * fitScale) / 2;
-  state.compare.jpegOffsetY = (base.height - img.naturalHeight * fitScale) / 2;
+  state.compare.jpegOffsetX = (base.width - d.w * fitScale) / 2;
+  state.compare.jpegOffsetY = (base.height - d.h * fitScale) / 2;
   drawCompare();
   syncProofWidthField();
 });
@@ -2563,18 +2631,20 @@ async function autoAlignProof() {
   await yieldUI();
   const t0 = performance.now();
   try {
-    // Everything below resamples the proof over and over at different
-    // sizes. Doing that from a full-resolution press proof (often 5-20
-    // megapixels) is pure waste when no pass ever asks for more than ~1400
-    // px on the long edge, so one reduced copy is made up front and used as
-    // the source throughout.
+    // Everything below resamples the proof over and over at different sizes.
+    // Doing that from a full-resolution press proof (often 5-60 megapixels)
+    // is pure waste when no pass ever asks for more than ~1600 px on the long
+    // edge, so reduced copies are made up front - one per orientation, since
+    // a proof shot landscape against a portrait plate is the normal case
+    // here, not the exception, and nothing else in the match will work until
+    // the orientation is right.
     const PROOF_WORK_LONG = 1600;
-    const pf = Math.min(PROOF_WORK_LONG / Math.max(img.naturalWidth, img.naturalHeight), 1);
-    const proofSrc = document.createElement("canvas");
-    proofSrc.width = Math.max(1, Math.round(img.naturalWidth * pf));
-    proofSrc.height = Math.max(1, Math.round(img.naturalHeight * pf));
-    proofSrc.getContext("2d").drawImage(img, 0, 0, proofSrc.width, proofSrc.height);
-    const iw = img.naturalWidth, ih = img.naturalHeight; // scale is always expressed against the TRUE proof size
+    const ROTATIONS = [0, 90, 180, 270];
+    const work = {};
+    for (const r of ROTATIONS) work[r] = rotatedProofCanvas(img, r, PROOF_WORK_LONG);
+    const trueDims = (r) => (r === 90 || r === 270)
+      ? { w: img.naturalHeight, h: img.naturalWidth }
+      : { w: img.naturalWidth, h: img.naturalHeight };
 
     // ---- 1. repeat pitch of the sheet -------------------------------
     const refW = Math.min(1400, base.width);
@@ -2587,104 +2657,102 @@ async function autoAlignProof() {
     let pitchY = lagY ? lagY / Lref : null;
     const hasPitch = !!(pitchX || pitchY);
 
-    // ---- 2. scale candidates ----------------------------------------
-    // pitch is the most trustworthy (it needs no metadata at all); the
-    // current dpi-derived scale is kept as a fallback for a single-up job.
-    // Which seed wins is remembered, because a pitch that does not go on to
-    // produce the winning match is a pitch we should not be reporting or
-    // snapping to.
-    const seeds = [];
-    if (pitchX) seeds.push({ v: pitchX / iw, fromPitch: true });
-    if (pitchY) seeds.push({ v: pitchY / ih, fromPitch: true });
-    seeds.push({ v: state.compare.jpegScale, fromPitch: false });
-    // a single-up TIFF has no pitch to find, and its proof is a shot of the
-    // whole plate - so "as large as the sheet" is the right guess there, and
-    // it is the one case the dpi fields cannot rescue on their own
-    const fit = Math.min(base.width / iw, base.height / ih);
-    if (fit > 0) seeds.push({ v: fit, fromPitch: false });
-    const scales = [];
-    // a proof usually carries a little bleed or trim beyond the repeat, so
-    // the pitch-derived scale is close but rarely exact - bracket it
-    for (const seed of seeds) {
-      if (!(seed.v > 0)) continue;
-      for (const f of seed.fromPitch ? [1, 0.94, 0.97, 1.03, 1.06] : [1, 0.9, 0.95, 1.05, 1.1]) {
-        const sc = seed.v * f;
-        if (!scales.some((e) => Math.abs(e.v - sc) / sc < 0.005)) scales.push({ v: sc, fromPitch: seed.fromPitch });
-      }
-    }
-    if (!scales.length) { showAlignStatus("Auto Align needs a proof with a usable size", 4000); return; }
-
-    // ---- 3. coarse sweep --------------------------------------------
-    // Every candidate is resampled so the proof patch is the SAME small size
-    // (COARSE_PATCH px on its long edge). That bounds the work per candidate
-    // instead of letting a wildly-too-large dpi guess cost hundreds of times
-    // more than a good one, and it makes the scores comparable across
-    // candidates, since they are all computed on the same amount of detail.
+    // ---- 2. coarse sweep over orientation x scale --------------------
+    // Scale seeds, per orientation. Pitch is the most trustworthy (it needs
+    // no metadata at all); the dpi-derived scale and "as large as the sheet"
+    // cover a single-up plate and a proof that is a shot of the whole sheet -
+    // which, for a lot of jobs, is what a proof actually is.
     showAlignStatus("Matching the proof…");
     await yieldUI();
-    // Every candidate gets the same hard work budget. A periodic axis only
-    // ever needs one period searched; an axis with no pitch needs the whole
-    // sheet, and that is the case that will run away if it is left alone -
-    // one bad candidate scale turns the proof into a speck that then has to
-    // be hunted across millions of offsets. Resolution is traded down until
-    // the candidate fits the budget, which is the right trade: the coarse
-    // pass only has to pick the winner, the refine passes decide where.
     const COARSE_PATCH = 64;    // px on the proof's long edge
     const MAX_OFFSETS = 20000;  // candidate positions per scale
     const COARSE_BUDGET = 6e6;  // offsets x sampled patch pixels
     let best = null;
-    for (const cand of scales) {
-      const sc = cand.v;
-      const proofLongBase = Math.max(iw, ih) * sc;
-      if (!(proofLongBase > 0)) continue;
-      const winW = pitchX || base.width, winH = pitchY || base.height;
-      const L0 = Math.min(
-        COARSE_PATCH / proofLongBase,
-        Math.sqrt(MAX_OFFSETS / Math.max(1, winW * winH)),
-        Lref
-      );
-      const gw0 = Math.max(16, Math.round(base.width * L0)), gh0 = Math.max(16, Math.round(base.height * L0));
-      const pw = Math.round(iw * sc * L0), ph = Math.round(ih * sc * L0);
-      if (pw < 8 || ph < 8 || pw > gw0 || ph > gh0) continue; // not a plausible size for this sheet
-      const g0 = downsampleGray(gRef, refW, refH, gw0, gh0);
-      const p = grayFromSource(proofSrc, 0, 0, proofSrc.width, proofSrc.height, pw, ph);
-      let x0 = 0, y0 = 0, x1 = gw0 - pw, y1 = gh0 - ph;
-      // a periodic axis: one period anywhere contains the answer, so sweep a
-      // single window near the middle and fold the result onto the repeat
-      // the operator is actually looking at afterwards
-      if (pitchX) { const px = pitchX * L0; x0 = Math.max(0, (gw0 - pw) / 2 - px / 2); x1 = x0 + px; }
-      if (pitchY) { const py = pitchY * L0; y0 = Math.max(0, (gh0 - ph) / 2 - py / 2); y1 = y0 + py; }
-      const offsets = Math.max(1, (Math.min(gw0 - pw, x1) - x0 + 1) * (Math.min(gh0 - ph, y1) - y0 + 1));
-      let coarseStride = 1;
-      while (coarseStride < 4 && offsets * (pw * ph) / (coarseStride * coarseStride) > COARSE_BUDGET) coarseStride++;
-      const r = nccBest(g0, gw0, gh0, p, pw, ph, x0, y0, x1, y1, coarseStride);
-      if (r && (!best || r.score > best.score)) best = { score: r.score, scale: sc, x: r.x / L0, y: r.y / L0, fromPitch: cand.fromPitch };
+    for (const rot of ROTATIONS) {
+      const dim = trueDims(rot);
+      const seeds = [];
+      if (pitchX) seeds.push({ v: pitchX / dim.w, fromPitch: true });
+      if (pitchY) seeds.push({ v: pitchY / dim.h, fromPitch: true });
+      seeds.push({ v: state.compare.jpegScale, fromPitch: false });
+      const fit = Math.min(base.width / dim.w, base.height / dim.h);
+      if (fit > 0) seeds.push({ v: fit, fromPitch: false });
+      const scales = [];
+      // a proof usually carries a little bleed or trim beyond the repeat, so
+      // the pitch-derived scale is close but rarely exact - bracket it
+      for (const seed of seeds) {
+        if (!(seed.v > 0)) continue;
+        for (const f of seed.fromPitch ? [1, 0.94, 0.97, 1.03, 1.06] : [1, 0.9, 0.95, 1.05, 1.1]) {
+          const sc = seed.v * f;
+          if (!scales.some((e) => Math.abs(e.v - sc) / sc < 0.005)) scales.push({ v: sc, fromPitch: seed.fromPitch });
+        }
+      }
+
+      for (const cand of scales) {
+        const sc = cand.v;
+        const proofLongBase = Math.max(dim.w, dim.h) * sc;
+        if (!(proofLongBase > 0)) continue;
+        // Every candidate gets the same hard work budget. A periodic axis only
+        // needs one period searched; an axis with no pitch needs the whole
+        // sheet, and that is the case that runs away if left alone - one bad
+        // candidate turns the proof into a speck to be hunted across millions
+        // of offsets. Resolution is traded down until it fits: the coarse pass
+        // only picks the winner, the refine passes decide where.
+        const winW = pitchX || base.width, winH = pitchY || base.height;
+        const L0 = Math.min(
+          COARSE_PATCH / proofLongBase,
+          Math.sqrt(MAX_OFFSETS / Math.max(1, winW * winH)),
+          Lref
+        );
+        const gw0 = Math.max(16, Math.round(base.width * L0)), gh0 = Math.max(16, Math.round(base.height * L0));
+        const pw = Math.round(dim.w * sc * L0), ph = Math.round(dim.h * sc * L0);
+        if (pw < 8 || ph < 8 || pw > gw0 || ph > gh0) continue; // not a plausible size for this sheet
+        const g0 = downsampleGray(gRef, refW, refH, gw0, gh0);
+        const p = grayFromSource(work[rot], 0, 0, work[rot].width, work[rot].height, pw, ph);
+        let x0 = 0, y0 = 0, x1 = gw0 - pw, y1 = gh0 - ph;
+        // a periodic axis: one period anywhere contains the answer, so sweep a
+        // single window near the middle and fold the result onto the repeat
+        // the operator is actually looking at afterwards
+        if (pitchX) { const px = pitchX * L0; x0 = Math.max(0, (gw0 - pw) / 2 - px / 2); x1 = x0 + px; }
+        if (pitchY) { const py = pitchY * L0; y0 = Math.max(0, (gh0 - ph) / 2 - py / 2); y1 = y0 + py; }
+        const offsets = Math.max(1, (Math.min(gw0 - pw, x1) - x0 + 1) * (Math.min(gh0 - ph, y1) - y0 + 1));
+        let coarseStride = 1;
+        while (coarseStride < 4 && offsets * (pw * ph) / (coarseStride * coarseStride) > COARSE_BUDGET) coarseStride++;
+        const r = nccBest(g0, gw0, gh0, p, pw, ph, x0, y0, x1, y1, coarseStride);
+        if (r && (!best || r.score > best.score)) {
+          best = { score: r.score, scale: sc, x: r.x / L0, y: r.y / L0, fromPitch: cand.fromPitch, rot: rot };
+        }
+      }
+      await yieldUI();
     }
     if (!best) { showAlignStatus("Auto Align couldn't find a match - position it by hand", 5000); return; }
 
-    // A pitch the proof didn't actually match at is a pitch we found in
-    // texture, not in a step-and-repeat. Drop it rather than snap the proof
-    // onto a grid that isn't there, or quote the operator a repeat size that
-    // doesn't exist.
+    // A pitch the proof didn't actually match at is a pitch found in texture,
+    // not in a step-and-repeat. Drop it rather than snap the proof onto a grid
+    // that isn't there, or quote a repeat size that doesn't exist.
     const pitchConfirmed = best.fromPitch && best.score >= 0.5;
     if (!pitchConfirmed) { pitchX = null; pitchY = null; }
     state.compare.pitch = pitchConfirmed ? { x: pitchX, y: pitchY } : null;
 
-    // ---- 4. refinement, each pass finer in both position and scale ---
+    // ---- 3. refinement, each pass finer in both position and scale ---
     // the coarse pass only resolved scale to its bracket spacing (3-6%) and
     // position to one coarse pixel, so each pass searches a window sized to
     // the previous pass's uncertainty, never more.
     showAlignStatus("Refining…");
     await yieldUI();
-    best = refineAlign(base, proofSrc, iw, ih, best.scale, best.x, best.y, 260, 9, [1, 0.97, 0.98, 0.99, 1.01, 1.02, 1.03], 4) || best;
+    // hold the winning orientation in its own variable: refineAlign returns a
+    // fresh {score,scale,x,y} with no rot, so reading best.rot after a refine
+    // pass would silently come back undefined and place the proof unturned
+    const rot = best.rot;
+    const dim = trueDims(rot), src = work[rot];
+    best = refineAlign(base, src, dim.w, dim.h, best.scale, best.x, best.y, 260, 9, [1, 0.97, 0.98, 0.99, 1.01, 1.02, 1.03], 4) || best;
     await yieldUI();
-    best = refineAlign(base, proofSrc, iw, ih, best.scale, best.x, best.y, 700, 6, [1, 0.994, 0.997, 1.003, 1.006], 4) || best;
+    best = refineAlign(base, src, dim.w, dim.h, best.scale, best.x, best.y, 700, 6, [1, 0.994, 0.997, 1.003, 1.006], 4) || best;
     await yieldUI();
-    best = refineAlign(base, proofSrc, iw, ih, best.scale, best.x, best.y, 1400, 4, [1, 0.999, 0.9995, 1.0005, 1.001], 4) || best;
+    best = refineAlign(base, src, dim.w, dim.h, best.scale, best.x, best.y, 1400, 4, [1, 0.999, 0.9995, 1.0005, 1.001], 4) || best;
 
-    // ---- 5. put it on the repeat the operator is looking at ----------
+    // ---- 4. put it on the repeat the operator is looking at ----------
     // only ever by whole multiples of the pitch: a partial shift would undo
-    // the alignment that pass 4 just spent its time on.
+    // the alignment that the refine passes just spent their time on.
     const stage = $("compareStage");
     if (pitchConfirmed && stage.clientWidth > 0 && stage.clientHeight > 0) {
       const k = state.compare.viewScale || 1;
@@ -2697,10 +2765,13 @@ async function autoAlignProof() {
         while (out + size / 2 > limit) out -= pitch;
         return out;
       };
-      best.x = fold(best.x, iw * best.scale, cx, pitchX, base.width);
-      best.y = fold(best.y, ih * best.scale, cy, pitchY, base.height);
+      best.x = fold(best.x, dim.w * best.scale, cx, pitchX, base.width);
+      best.y = fold(best.y, dim.h * best.scale, cy, pitchY, base.height);
     }
 
+    state.compare.proofRotation = rot;
+    drawProofLayer();
+    updateRotateProofLabel();
     state.compare.jpegScale = best.scale;
     state.compare.jpegOffsetX = best.x;
     state.compare.jpegOffsetY = best.y;
@@ -2712,11 +2783,12 @@ async function autoAlignProof() {
 
     const ms = Math.round(performance.now() - t0);
     const pct = Math.round(best.score * 100);
+    const turned = rot ? " · proof turned " + rot + "°" : "";
     const repeat = pitchConfirmed
       ? " · repeat " + fmtLen(pitchX || 0) + (pitchY ? " × " + fmtLen(pitchY) : "")
       : " · no repeat found (treated as single-up)";
     const warn = best.score < 0.5 ? " — LOW CONFIDENCE, check it by eye" : "";
-    showAlignStatus("Aligned · match " + pct + "%" + repeat + " · " + ms + " ms" + warn, warn ? 12000 : 6000);
+    showAlignStatus("Aligned · match " + pct + "%" + turned + repeat + " · " + ms + " ms" + warn, warn ? 12000 : 7000);
   } finally {
     $("btnAutoAlign").disabled = false;
   }
