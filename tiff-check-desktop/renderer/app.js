@@ -20,6 +20,7 @@ const state = {
     jpegOffsetX: 0, jpegOffsetY: 0, jpegScale: 1, positioning: false,
     viewScale: null, viewPanX: 0, viewPanY: 0,
     baseScale: 1, // real file pixels per compare-base pixel (the sheet is capped at CANVAS_SAFE_DIM)
+    dpiFromFile: false, // true when the proof JPEG carried its own dpi (JFIF/Exif), not our 300 guess
     pitch: null,  // {x,y} step-and-repeat pitch in base px, found by Auto Align
     proofRotation: 0 // 0|90|180|270 - proofs are routinely shot landscape against a portrait plate
   },
@@ -1869,6 +1870,11 @@ function openCompareWithBytes(bytes) {
   // better default starting guess than leaving the field blank (which would
   // mean "assume same dpi as the job", rarely true) when nothing is embedded
   $("proofDpi").value = parsedDpi ? Math.round(parsedDpi.x) : 300;
+  // A dpi the file actually carried is the single most reliable fact in this
+  // whole comparison: proof pixels / proof dpi is the artwork's real size, and
+  // the plate's own dpi gives the same for the sheet. When we have it, size is
+  // not something to go looking for in the pixels - it is already known.
+  state.compare.dpiFromFile = !!parsedDpi;
 
   const img = new Image();
   img.onload = () => {
@@ -2646,6 +2652,14 @@ async function autoAlignProof() {
       ? { w: img.naturalHeight, h: img.naturalWidth }
       : { w: img.naturalWidth, h: img.naturalHeight };
 
+    // Size from dpi, if the proof brought one. jobDpi/proofDpi is the ratio of
+    // real file pixels; dividing by baseScale puts it in the (downsampled)
+    // compare layer's pixels.
+    const jobDpi = state.plates[0] && state.plates[0].dpi;
+    const proofDpi = +$("proofDpi").value;
+    const dpiScale = (jobDpi && proofDpi > 0) ? (jobDpi / proofDpi) / (state.compare.baseScale || 1) : 0;
+    const dpiTrusted = state.compare.dpiFromFile && dpiScale > 0;
+
     // ---- 1. repeat pitch of the sheet -------------------------------
     const refW = Math.min(1400, base.width);
     const Lref = refW / base.width;                   // base px -> reference-buffer px
@@ -2670,20 +2684,29 @@ async function autoAlignProof() {
     let best = null;
     for (const rot of ROTATIONS) {
       const dim = trueDims(rot);
-      const seeds = [];
-      if (pitchX) seeds.push({ v: pitchX / dim.w, fromPitch: true });
-      if (pitchY) seeds.push({ v: pitchY / dim.h, fromPitch: true });
-      seeds.push({ v: state.compare.jpegScale, fromPitch: false });
-      const fit = Math.min(base.width / dim.w, base.height / dim.h);
-      if (fit > 0) seeds.push({ v: fit, fromPitch: false });
       const scales = [];
-      // a proof usually carries a little bleed or trim beyond the repeat, so
-      // the pitch-derived scale is close but rarely exact - bracket it
-      for (const seed of seeds) {
-        if (!(seed.v > 0)) continue;
-        for (const f of seed.fromPitch ? [1, 0.94, 0.97, 1.03, 1.06] : [1, 0.9, 0.95, 1.05, 1.1]) {
-          const sc = seed.v * f;
-          if (!scales.some((e) => Math.abs(e.v - sc) / sc < 0.005)) scales.push({ v: sc, fromPitch: seed.fromPitch });
+      if (dpiTrusted) {
+        // The dpi already says what size the proof is. Hunting for the size in
+        // the pixels can only move it away from an answer we already have -
+        // and that hunt is the part that goes wrong when the composite does
+        // not look like the proof (one channel on its own, inks not yet
+        // assigned, a heavy colour cast). Position is the only unknown left.
+        scales.push({ v: dpiScale, fromPitch: false });
+      } else {
+        const seeds = [];
+        if (pitchX) seeds.push({ v: pitchX / dim.w, fromPitch: true });
+        if (pitchY) seeds.push({ v: pitchY / dim.h, fromPitch: true });
+        seeds.push({ v: state.compare.jpegScale, fromPitch: false });
+        const fit = Math.min(base.width / dim.w, base.height / dim.h);
+        if (fit > 0) seeds.push({ v: fit, fromPitch: false });
+        // a proof usually carries a little bleed or trim beyond the repeat, so
+        // the pitch-derived scale is close but rarely exact - bracket it
+        for (const seed of seeds) {
+          if (!(seed.v > 0)) continue;
+          for (const f of seed.fromPitch ? [1, 0.94, 0.97, 1.03, 1.06] : [1, 0.9, 0.95, 1.05, 1.1]) {
+            const sc = seed.v * f;
+            if (!scales.some((e) => Math.abs(e.v - sc) / sc < 0.005)) scales.push({ v: sc, fromPitch: seed.fromPitch });
+          }
         }
       }
 
@@ -2724,7 +2747,12 @@ async function autoAlignProof() {
       }
       await yieldUI();
     }
-    if (!best) { showAlignStatus("Auto Align couldn't find a match - position it by hand", 5000); return; }
+    if (!best) {
+      if (dpiTrusted) { state.compare.jpegScale = dpiScale; drawCompare(); syncProofWidthField(); }
+      showAlignStatus("Auto Align couldn't find a match"
+        + (dpiTrusted ? " — size set from the proof's own dpi; drag it onto a repeat." : " - position it by hand"), 10000);
+      return;
+    }
 
     // A pitch the proof didn't actually match at is a pitch found in texture,
     // not in a step-and-repeat. Drop it rather than snap the proof onto a grid
@@ -2744,11 +2772,16 @@ async function autoAlignProof() {
     // pass would silently come back undefined and place the proof unturned
     const rot = best.rot;
     const dim = trueDims(rot), src = work[rot];
-    best = refineAlign(base, src, dim.w, dim.h, best.scale, best.x, best.y, 260, 9, [1, 0.97, 0.98, 0.99, 1.01, 1.02, 1.03], 4) || best;
+    // with a trusted dpi there is nothing to refine about the size - every
+    // pass searches position only, which is also a good deal quicker
+    const steps1 = dpiTrusted ? [1] : [1, 0.97, 0.98, 0.99, 1.01, 1.02, 1.03];
+    const steps2 = dpiTrusted ? [1] : [1, 0.994, 0.997, 1.003, 1.006];
+    const steps3 = dpiTrusted ? [1] : [1, 0.999, 0.9995, 1.0005, 1.001];
+    best = refineAlign(base, src, dim.w, dim.h, best.scale, best.x, best.y, 260, 9, steps1, 4) || best;
     await yieldUI();
-    best = refineAlign(base, src, dim.w, dim.h, best.scale, best.x, best.y, 700, 6, [1, 0.994, 0.997, 1.003, 1.006], 4) || best;
+    best = refineAlign(base, src, dim.w, dim.h, best.scale, best.x, best.y, 700, 6, steps2, 4) || best;
     await yieldUI();
-    best = refineAlign(base, src, dim.w, dim.h, best.scale, best.x, best.y, 1400, 4, [1, 0.999, 0.9995, 1.0005, 1.001], 4) || best;
+    best = refineAlign(base, src, dim.w, dim.h, best.scale, best.x, best.y, 1400, 4, steps3, 4) || best;
 
     // ---- 4. put it on the repeat the operator is looking at ----------
     // only ever by whole multiples of the pitch: a partial shift would undo
@@ -2769,6 +2802,34 @@ async function autoAlignProof() {
       best.y = fold(best.y, dim.h * best.scale, cy, pitchY, base.height);
     }
 
+    // A weak match is not a near miss, it is no information. Dropping the
+    // proof somewhere wrong is worse than leaving it alone, because the
+    // operator then has to work out that it moved and undo it. So a weak
+    // match applies only what is independently known - the size, from the
+    // dpi - and leaves orientation and position exactly as they were.
+    const CONFIDENT = 0.5;
+    const confident = best.score >= CONFIDENT;
+    const ms = Math.round(performance.now() - t0);
+    const pct = Math.round(best.score * 100);
+    const inkPlates = state.plates.filter((p) => p.visible).length;
+    const thin = inkPlates < 2
+      ? " One plate is showing on its own, so there is not much for a colour proof to match against — show the other separations, or place it by hand."
+      : "";
+
+    if (!confident) {
+      if (dpiTrusted) {
+        state.compare.jpegScale = dpiScale;
+        drawCompare();
+        syncProofWidthField();
+        showAlignStatus("Couldn't place it (best match only " + pct + "%). Size set from the proof's own dpi ("
+          + Math.round(proofDpi) + ") — that part is right; drag it onto a repeat." + thin, 14000);
+      } else {
+        showAlignStatus("Couldn't place it (best match only " + pct + "%), and this proof carries no dpi of its own."
+          + " Type the repeat's real width in the Width box, then drag it into place." + thin, 14000);
+      }
+      return;
+    }
+
     state.compare.proofRotation = rot;
     drawProofLayer();
     updateRotateProofLabel();
@@ -2781,14 +2842,12 @@ async function autoAlignProof() {
     drawCompare();
     syncProofWidthField();
 
-    const ms = Math.round(performance.now() - t0);
-    const pct = Math.round(best.score * 100);
     const turned = rot ? " · proof turned " + rot + "°" : "";
+    const sized = dpiTrusted ? " · size from dpi " + Math.round(proofDpi) : " · size found by matching";
     const repeat = pitchConfirmed
       ? " · repeat " + fmtLen(pitchX || 0) + (pitchY ? " × " + fmtLen(pitchY) : "")
-      : " · no repeat found (treated as single-up)";
-    const warn = best.score < 0.5 ? " — LOW CONFIDENCE, check it by eye" : "";
-    showAlignStatus("Aligned · match " + pct + "%" + turned + repeat + " · " + ms + " ms" + warn, warn ? 12000 : 7000);
+      : "";
+    showAlignStatus("Aligned · match " + pct + "%" + sized + turned + repeat + " · " + ms + " ms", 7000);
   } finally {
     $("btnAutoAlign").disabled = false;
   }
